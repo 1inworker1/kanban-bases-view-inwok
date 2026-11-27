@@ -1,29 +1,55 @@
-import type { App, BasesEntry, BasesPropertyId, Component } from 'obsidian';
-import { Keymap, MarkdownRenderer, NullValue, StringValue } from 'obsidian';
+import type { App, BasesEntry, BasesPropertyId, Component, Value } from 'obsidian';
+import { Keymap, MarkdownRenderer, NullValue, setIcon, StringValue } from 'obsidian';
 import type { TFile } from 'obsidian';
 import { CSS_CLASSES, DATA_ATTRIBUTES } from '../constants.ts';
+import { detachedDiv } from '../utils/dom.ts';
+import { createCardActions, type CardActionCallbacks } from './cardActions.ts';
 
 export interface CardRenderCtx {
 	app: App;
 	component: Component;
+	doc: Document;
 	groupByPropertyId: BasesPropertyId | null;
 	cardTitlePropertyId: BasesPropertyId | null;
 	imagePropertyId: BasesPropertyId | null;
 	imageFit: string;
 	imageAspectRatio: number;
 	wrapValues: boolean;
+	showContentIcon: boolean;
 	order: BasesPropertyId[];
 	getDisplayName: (id: BasesPropertyId) => string;
 }
 
-export interface CardCallbacks {
+export function hasNoteContent(markdown: string): boolean {
+	const source = markdown.replace(/^\uFEFF/, '');
+	const withoutFrontmatter = source.replace(/^---[ \t]*\r?\n[\s\S]*?^(?:---|\.\.\.)[ \t]*\r?(?:\n|$)/m, '');
+	return withoutFrontmatter.trim().length > 0;
+}
+
+function preserveMarkdownLineBreaks(markdown: string): string {
+	const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+	return lines
+		.map((line, index) => (index < lines.length - 1 && line.trim() && !line.endsWith('  ') ? `${line}  ` : line))
+		.join('\n');
+}
+
+export function renderPropertyValue(valueEl: HTMLElement, value: Value, entry: BasesEntry, ctx: CardRenderCtx): void {
+	if (Object.getPrototypeOf(value) === StringValue.prototype) {
+		const markdown = preserveMarkdownLineBreaks(value.toString());
+		void MarkdownRenderer.render(ctx.app, markdown, valueEl, entry.file.path, ctx.component);
+		return;
+	}
+	value.renderTo(valueEl, ctx.app.renderContext);
+}
+
+export interface CardCallbacks extends CardActionCallbacks {
 	onHoverPreview: (linktext: string, sourcePath: string, event: MouseEvent, targetEl: HTMLElement) => void;
 	onSetActiveCard: (path: string | null) => void;
 	onOpenInBackgroundTab: (file: TFile) => void;
 }
 
 export function computeCardFingerprint(entry: BasesEntry, ctx: CardRenderCtx): string {
-	const parts: string[] = [];
+	const parts: string[] = [String(entry.file.stat.mtime)];
 	for (const propId of ctx.order) {
 		if (propId === ctx.groupByPropertyId) continue;
 		const val = entry.getValue(propId);
@@ -88,7 +114,8 @@ export function renderCardCover(
 }
 
 export function createCard(entry: BasesEntry, ctx: CardRenderCtx, cb: CardCallbacks): HTMLElement {
-	const cardEl = createDiv({ cls: CSS_CLASSES.CARD });
+	const cardEl = detachedDiv(ctx.doc);
+	cardEl.className = CSS_CLASSES.CARD;
 	const filePath = entry.file.path;
 	cardEl.setAttribute(DATA_ATTRIBUTES.ENTRY_PATH, filePath);
 
@@ -102,8 +129,24 @@ export function createCard(entry: BasesEntry, ctx: CardRenderCtx, cb: CardCallba
 		if (!rendered) coverEl.remove();
 	}
 
-	const titleEl = cardEl.createDiv({ cls: CSS_CLASSES.CARD_TITLE });
+	const titleRowEl = cardEl.createDiv({ cls: CSS_CLASSES.CARD_TITLE_ROW });
+	const titleEl = titleRowEl.createDiv({ cls: CSS_CLASSES.CARD_TITLE });
 	renderCardTitle(titleEl, entry, ctx);
+	if (ctx.showContentIcon) {
+		void ctx.app.vault
+			.cachedRead(entry.file)
+			.then((markdown) => {
+				if (!hasNoteContent(markdown) || titleRowEl.querySelector(`.${CSS_CLASSES.CARD_CONTENT_ICON}`)) return;
+				const iconEl = titleRowEl.createSpan({
+					cls: CSS_CLASSES.CARD_CONTENT_ICON,
+					attr: { 'aria-hidden': 'true', title: 'В заметке есть содержимое' },
+				});
+				setIcon(iconEl, 'file-text');
+				titleRowEl.prepend(iconEl);
+			})
+			.catch(() => undefined);
+	}
+	if (ctx.app) createCardActions(cardEl, ctx.app, entry.file, cb);
 
 	for (const propertyId of ctx.order) {
 		if (propertyId === ctx.groupByPropertyId) continue;
@@ -118,19 +161,7 @@ export function createCard(entry: BasesEntry, ctx: CardRenderCtx, cb: CardCallba
 		}
 		propertyEl.createSpan({ text: label, cls: CSS_CLASSES.CARD_PROPERTY_LABEL });
 		const valueEl = propertyEl.createSpan({ cls: CSS_CLASSES.CARD_PROPERTY_VALUE });
-		// Keep typed values on their native renderers, including localized dates.
-		// Only plain strings containing Markdown links need parsing.
-		const text = value.toString();
-		if (
-			Object.getPrototypeOf(value) === StringValue.prototype &&
-			/\[[^\]\n]+\]\([^\n]+\)/.test(text) &&
-			!/[!<]/.test(text)
-		) {
-			void MarkdownRenderer.render(ctx.app, text, valueEl, filePath, ctx.component).catch((error: unknown) => {
-				valueEl.textContent = text;
-				console.error('KanbanView: could not render property link', error);
-			});
-		} else value.renderTo(valueEl, ctx.app.renderContext);
+		renderPropertyValue(valueEl, value, entry, ctx);
 	}
 
 	// JS-managed hover: mouseenter/mouseleave instead of CSS :hover so the

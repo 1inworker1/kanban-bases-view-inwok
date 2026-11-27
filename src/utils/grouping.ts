@@ -1,4 +1,4 @@
-import type { BasesEntry } from 'obsidian';
+import { ListValue, type BasesEntry } from 'obsidian';
 import { UNCATEGORIZED_LABEL } from '../constants.ts';
 
 /**
@@ -26,22 +26,51 @@ export function ensureGroupExists(grouped: Map<string, BasesEntry[]>, key: strin
  * @param value - The property value to normalize (typically a Value object from Obsidian Bases)
  * @returns Normalized string value
  */
-export function normalizePropertyValue(
-	value: string | number | boolean | { toString(): string } | null | undefined,
-): string {
-	// Handle null/undefined
-	if (value === null || value === undefined) {
-		return UNCATEGORIZED_LABEL;
-	}
+export type PropertyValue = string | number | boolean | { toString(): string } | null | undefined;
 
-	// Value objects from Obsidian Bases have toString()
+function isPropertyValue(value: unknown): value is PropertyValue {
+	if (value === null || value === undefined) return true;
+	if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return true;
+	return typeof value === 'object' && 'toString' in value && typeof value.toString === 'function';
+}
+
+export function normalizePropertyValue(value: PropertyValue | PropertyValue[]): string {
+	if (value === null || value === undefined) return UNCATEGORIZED_LABEL;
+
 	if (typeof value === 'object') {
 		const stringValue = value.toString().trim();
 		return stringValue === '' || stringValue === 'null' ? UNCATEGORIZED_LABEL : stringValue;
 	}
 
-	// Primitives
 	const stringValue = typeof value === 'string' ? value : String(value);
 	const trimmed = stringValue.trim();
 	return trimmed === '' || trimmed === 'null' ? UNCATEGORIZED_LABEL : trimmed;
+}
+
+export function getPropertyGroupValues(value: PropertyValue | PropertyValue[], multiValueGrouping: boolean): string[] {
+	if (!multiValueGrouping) return [normalizePropertyValue(value)];
+
+	let items: PropertyValue[];
+	if (value instanceof ListValue) {
+		items = Array.from({ length: value.length() }, (_, index) => value.get(index));
+	} else if (Array.isArray(value)) {
+		items = value;
+	} else {
+		return [normalizePropertyValue(value)];
+	}
+
+	if (items.length === 0) return [UNCATEGORIZED_LABEL];
+	return [...new Set(items.map((item) => normalizePropertyValue(item)))];
+}
+
+export function moveMultiValueFrontmatter(values: unknown[], oldValue: string, newValue: string): PropertyValue[] {
+	const next: PropertyValue[] = [];
+	for (const item of values) {
+		if (!isPropertyValue(item)) continue;
+		const normalized = normalizePropertyValue(item);
+		const replacement = normalized === oldValue ? newValue : normalized;
+		if (!replacement || next.some((existing) => normalizePropertyValue(existing) === replacement)) continue;
+		next.push(normalized === oldValue ? newValue : item);
+	}
+	return next;
 }

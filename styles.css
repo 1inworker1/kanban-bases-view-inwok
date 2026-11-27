@@ -54,6 +54,8 @@
 /* Kanban Board */
 .obk-board {
 	display: flex;
+	/* Columns only as tall as their cards (max: board height, then scroll). */
+	align-items: flex-start;
 	gap: 15px;
 	overflow-x: auto;
 	overflow-y: hidden;
@@ -83,6 +85,8 @@
    horizontal column flex (replacing what .obk-board does in flat mode). */
 .obk-board--with-swimlanes {
 	flex-direction: column;
+	/* Lanes span the full width (the flat board aligns columns to the top instead). */
+	align-items: stretch;
 	overflow-x: hidden;
 	overflow-y: auto;
 	gap: 12px;
@@ -91,32 +95,38 @@
 .obk-swimlane {
 	display: flex;
 	flex-direction: column;
-	background: var(--background-secondary-alt);
-	border-radius: 8px;
-	border: 1px solid var(--background-modifier-border);
-	overflow: hidden;
+	background: transparent;
+	border: none;
+	border-radius: 0;
+	overflow: visible;
 }
 
+/* Notion-style lane header: ▾ Label N — no background block, whole row is the grip */
 .obk-swimlane-header {
-	padding: 8px 14px;
-	background: var(--background-primary-alt);
-	border-bottom: 1px solid var(--background-modifier-border);
+	padding: 4px 2px;
+	background: transparent;
+	border: none;
 	display: flex;
 	align-items: center;
-	gap: 10px;
+	gap: 8px;
 	font-weight: 600;
-	font-size: 13px;
+	font-size: 15px;
 	color: var(--text-normal);
-	text-transform: capitalize;
 	flex-shrink: 0;
+	cursor: grab;
+	user-select: none;
+	border-radius: 6px;
+}
+
+.obk-swimlane-header:active {
+	cursor: grabbing;
 }
 
 .obk-swimlane-count {
-	font-size: 12px;
+	font-size: 13px;
 	color: var(--text-muted);
-	background: var(--background-modifier-border);
-	padding: 2px 8px;
-	border-radius: 12px;
+	background: transparent;
+	padding: 0 2px;
 	font-weight: 500;
 }
 
@@ -126,8 +136,52 @@
 	gap: 12px;
 	overflow-x: auto;
 	overflow-y: visible;
-	padding: 12px;
-	min-height: 140px;
+	padding: 6px 0 4px;
+	min-height: 60px;
+}
+
+.obk-swimlane-remove-btn {
+	width: 22px;
+	height: 22px;
+	border-radius: 4px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--text-faint);
+	cursor: pointer;
+	font-size: 16px;
+	line-height: 1;
+}
+
+.obk-swimlane-remove-btn:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+/* "+ Добавить группу" */
+.obk-add-lane-btn {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 4px;
+	color: var(--text-faint);
+	font-size: 14px;
+	cursor: pointer;
+	border-radius: 6px;
+	width: fit-content;
+	flex-shrink: 0;
+}
+
+.obk-add-lane-btn:hover,
+.obk-add-lane-btn:focus-visible {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+.obk-add-lane-icon,
+.obk-column-new-task-icon {
+	display: flex;
+	--icon-size: 16px;
 }
 
 /* In swimlane mode, each lane grows tall enough to fit the fullest column,
@@ -155,24 +209,21 @@
 	height: auto;
 }
 
-/* Collapsed lane: cap the column body at about 30% less than the original
-   420px height and scroll within the
-   column. The lane and column themselves stay flexible — only the card
-   container is capped. */
-.obk-swimlane--collapsed .obk-column-body {
-	max-height: 294px;
-	overflow-y: auto;
+/* Collapsed lane: hide its columns entirely (Notion behaviour). */
+.obk-swimlane--collapsed .obk-swimlane-body {
+	display: none;
 }
 
 .obk-swimlane-toggle {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 24px;
-	height: 24px;
+	width: 22px;
+	height: 22px;
 	padding: 0;
 	color: var(--text-muted);
-	background: var(--background-modifier-border);
+	background: transparent;
+	box-shadow: none;
 	border: 0;
 	border-radius: 4px;
 	cursor: pointer;
@@ -185,7 +236,7 @@
 
 .obk-swimlane-toggle:hover {
 	color: var(--text-normal);
-	background: var(--background-modifier-border-hover);
+	background: var(--background-modifier-hover);
 }
 
 .obk-swimlane-toggle:focus-visible {
@@ -196,7 +247,7 @@
 .obk-swimlane-drag-handle {
 	cursor: grab;
 	padding: 2px 4px;
-	opacity: 0.5;
+	opacity: 0;
 	user-select: none;
 	font-size: 14px;
 	line-height: 1;
@@ -204,6 +255,10 @@
 	display: flex;
 	align-items: center;
 	flex-shrink: 0;
+}
+
+.obk-swimlane-header:hover .obk-swimlane-drag-handle {
+	opacity: 0.5;
 }
 
 .obk-swimlane-drag-handle:hover {
@@ -241,75 +296,67 @@
 /* Kanban Column */
 .obk-column {
 	--obk-column-accent-color: transparent;
-	flex: 0 0 clamp(200px, 60cqw, 280px);
+	/* Tints used by the Notion-style colored column; neutral when uncolored. */
+	--obk-column-bg: var(--background-secondary);
+	--obk-card-bg: var(--background-primary);
+	--obk-badge-bg: var(--background-modifier-border);
+	--obk-accent-text: var(--text-muted);
+	flex: 0 0 min(var(--obk-column-width, 280px), 90cqw);
 	display: flex;
 	flex-direction: column;
-	background: var(--background-secondary);
-	border-radius: 8px;
-	border: 1px solid var(--background-modifier-border);
-	min-height: 200px;
+	background: var(--obk-column-bg);
+	border-radius: 10px;
+	border: none;
+	min-height: 120px;
 	max-height: 100%;
 	overflow: hidden;
 }
 
+.obk-column.obk-column--colored {
+	/* Mix percentages come from the color's "Насыщенность" (set inline). */
+	--obk-column-bg: color-mix(
+		in srgb,
+		var(--obk-column-accent-color) var(--obk-mix-column, 9%),
+		var(--background-primary)
+	);
+	--obk-card-bg: color-mix(in srgb, var(--obk-column-accent-color) var(--obk-mix-card, 18%), var(--background-primary));
+	--obk-badge-bg: color-mix(
+		in srgb,
+		var(--obk-column-accent-color) var(--obk-mix-badge, 45%),
+		var(--background-primary)
+	);
+	--obk-accent-text: color-mix(in srgb, var(--obk-column-accent-color) 85%, var(--text-normal));
+}
+
 .obk-column-header {
-	padding: 8px;
-	background: color-mix(in srgb, var(--obk-column-accent-color, transparent) 15%, var(--background-primary-alt));
-	border-bottom: 1px solid var(--background-modifier-border);
-	display: flex;
-	align-items: center;
-	flex-shrink: 0;
-	gap: 4px;
-}
-
-.obk-column-heading {
-	display: flex;
-	align-items: baseline;
-	gap: 6px;
-	flex: 1;
-	min-width: 0;
-}
-
-/* A single unboxed control treatment, including keyboard focus. */
-.obk-column-header .obk-column-control {
-	--icon-size: 16px;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	flex-shrink: 0;
-	box-sizing: border-box;
-	width: 28px;
-	min-width: 28px;
-	height: 28px;
-	margin: 0;
-	padding: 6px;
-	border: 0;
-	border-radius: 4px;
-	box-shadow: none;
+	padding: 10px 10px 4px;
+	min-height: 38px;
 	background: transparent;
-	color: var(--text-muted);
-	cursor: pointer;
-}
-
-.obk-column-header .obk-column-control:hover {
-	background: var(--background-modifier-hover);
-	color: var(--text-normal);
-}
-
-.obk-column-header .obk-column-control:focus-visible {
-	outline: 2px solid var(--background-modifier-border-focus);
-	outline-offset: 1px;
-}
-
-/* The dot sets color; its hit area is larger than the visible dot. */
-.obk-column-color-btn::before {
-	content: "";
-	width: 12px;
-	height: 12px;
+	border-bottom: none;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
 	flex-shrink: 0;
+	gap: 6px;
+}
+
+/* Column color picker button */
+.obk-column-color-btn {
+	width: 16px;
+	height: 16px;
 	border-radius: 50%;
+	border: 2px solid var(--background-modifier-border);
 	background: var(--obk-column-accent-color, transparent);
-	box-shadow: inset 0 0 0 1px var(--text-faint);
+	cursor: pointer;
+	flex-shrink: 0;
+	transition:
+		transform 0.1s ease,
+		border-color 0.1s ease;
+}
+
+.obk-column-color-btn:hover {
+	border-color: var(--text-muted);
+	transform: scale(1.15);
 }
 
 /* Color picker popover */
@@ -318,11 +365,11 @@
 	background: var(--background-primary);
 	border: 1px solid var(--background-modifier-border);
 	border-radius: 8px;
-	padding: 8px;
+	padding: 10px;
 	display: flex;
-	gap: 6px;
-	flex-wrap: wrap;
-	width: 164px;
+	flex-direction: column;
+	gap: 10px;
+	width: 264px;
 	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 	z-index: 100;
 }
@@ -372,13 +419,16 @@
 	transform: translate(-50%, -50%) rotate(-45deg);
 }
 
-.obk-column-header .obk-column-drag-handle {
+.obk-column-drag-handle {
 	cursor: grab;
-	width: 20px;
-	min-width: 20px;
-	padding-inline: 2px;
-	opacity: 0.65;
+	padding: 4px;
+	opacity: 0.5;
 	user-select: none;
+	font-size: 16px;
+	line-height: 1;
+	color: var(--text-muted);
+	display: flex;
+	align-items: center;
 }
 
 .obk-column-drag-handle:hover {
@@ -386,17 +436,13 @@
 	color: var(--text-normal);
 }
 
-.obk-column-header .obk-column-drag-handle:active {
+.obk-column-drag-handle:active {
 	cursor: grabbing;
 }
 
-.obk-column-header .obk-column-drag-handle[aria-disabled="true"],
-.obk-swimlane-drag-handle[aria-disabled="true"] {
-	cursor: default;
-	opacity: 0.35;
-}
-
+/* Title as a colored pill (Notion badge); count as plain accent-colored text */
 .obk-column-title {
+	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -404,27 +450,106 @@
 	font-weight: 600;
 	font-size: 14px;
 	color: var(--text-normal);
-	text-transform: capitalize;
+	background: var(--obk-badge-bg);
+	padding: 2px 8px;
+	border-radius: 6px;
 }
 
 .obk-column-count {
-	font-size: 12px;
-	color: var(--text-muted);
-	flex-shrink: 0;
+	flex: 1;
+	font-size: 14px;
+	color: var(--obk-accent-text);
+	background: transparent;
+	padding: 0 2px;
 }
 
-.obk-column-header .obk-column-remove-btn {
-	margin-inline-start: 8px;
+.obk-column-add-btn,
+.obk-column-remove-btn {
+	width: 24px;
+	height: 24px;
+	border-radius: 4px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--text-muted);
+	cursor: pointer;
+	flex-shrink: 0;
+	transition:
+		background 0.1s ease,
+		color 0.1s ease,
+		opacity 0.1s ease;
+}
+
+.obk-column-add-btn {
+	opacity: 0.55;
+}
+
+.obk-column:hover .obk-column-add-btn,
+.obk-column-add-btn:focus-visible {
+	opacity: 1;
+}
+
+.obk-column-add-btn:hover,
+.obk-column-remove-btn:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+.obk-column-add-btn .svg-icon {
+	width: 16px;
+	height: 16px;
+}
+
+.obk-column-remove-btn {
+	font-size: 18px;
+	line-height: 1;
 }
 
 .obk-column-body {
 	flex: 1;
 	overflow-y: auto;
-	padding: 10px;
+	padding: 6px 10px 2px;
 	display: flex;
 	flex-direction: column;
-	gap: 10px;
-	min-height: 0;
+	gap: 8px;
+	min-height: 8px;
+}
+
+/* "+ Новая задача" row at the bottom of each cell */
+.obk-column-new-task {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 4px 10px 10px;
+	padding: 6px 8px;
+	border-radius: 6px;
+	font-size: 14px;
+	color: var(--obk-accent-text);
+	cursor: pointer;
+	flex-shrink: 0;
+	opacity: 0.85;
+}
+
+.obk-column-new-task:hover,
+.obk-column-new-task:focus-visible {
+	opacity: 1;
+	background: color-mix(in srgb, var(--obk-card-bg) 70%, transparent);
+}
+
+.obk-column-new-task.is-editing {
+	padding: 0;
+	opacity: 1;
+	cursor: text;
+	background: transparent;
+}
+
+.obk-column-new-task-input {
+	width: 100%;
+	background: var(--obk-card-bg) !important;
+	border: 1px solid var(--interactive-accent) !important;
+	border-radius: 8px !important;
+	padding: 8px 10px !important;
+	font-size: 14px;
 }
 
 .obk-column-body::-webkit-scrollbar {
@@ -446,11 +571,10 @@
 
 /* Kanban Card */
 .obk-card {
-	background: var(--background-primary);
-	border: 1px solid
-		color-mix(in srgb, var(--obk-column-accent-color, transparent) 15%, var(--background-modifier-border));
-	border-radius: 6px;
-	padding: 12px;
+	background: var(--obk-card-bg, var(--background-primary));
+	border: 1px solid transparent;
+	border-radius: 8px;
+	padding: 10px 12px;
 	cursor: pointer;
 	transition: all 0.2s ease;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
@@ -503,6 +627,25 @@
 .obk-card-cover--fit-contain img {
 	object-fit: contain;
 	background: var(--background-secondary);
+}
+
+.obk-card-title-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+
+.obk-card-content-icon {
+	display: flex;
+	flex-shrink: 0;
+	margin-top: 1px;
+	color: var(--text-muted);
+	--icon-size: 16px;
+}
+
+.obk-card-title-row .obk-card-title {
+	flex: 1;
 }
 
 .obk-card-title {
@@ -560,31 +703,6 @@
 	margin: 0;
 }
 
-/* Preserve native localized dates, without the bulky disabled-input chrome.
-   Let a date move below its label rather than squeeze its internal segments. */
-.obk-card-property:has(input:is([type="date"], [type="datetime-local"])) {
-	align-items: baseline;
-	flex-wrap: wrap;
-	row-gap: 2px;
-}
-
-.obk-card-property-value:has(input:is([type="date"], [type="datetime-local"])) {
-	flex-shrink: 0;
-	max-width: 100%;
-}
-
-.obk-card :is(.obk-card-property-value, .obk-card-title) input:is([type="date"], [type="datetime-local"]) {
-	min-height: 0;
-	height: auto;
-	max-width: 100%;
-	border: 0;
-	background: transparent;
-	box-shadow: none;
-	padding: 0;
-	color: inherit;
-	font: inherit;
-}
-
 .obk-quick-add-form {
 	display: flex;
 	flex-direction: column;
@@ -636,48 +754,348 @@
 	border: 2px dashed var(--interactive-accent);
 	border-radius: 6px;
 }
-.obk-column.obk-column--collapsed {
-	width: 44px;
-	min-width: 44px;
-	flex: 0 0 44px;
+
+/* Swimlane mode: columns keep their own tint, cells only as tall as needed */
+.obk-board--with-swimlanes .obk-column {
+	min-height: 0;
 }
 
-.obk-column--collapsed .obk-column-header {
-	flex-direction: column;
-	flex: 1;
+/* List mode: one wide column, no drag grip on the header */
+.obk-board--list:not(.obk-board--with-swimlanes) {
+	justify-content: flex-start;
+}
+
+.obk-board--list .obk-column {
+	flex: 0 1 var(--obk-column-width, 560px);
+	max-width: 100%;
+}
+
+/* Keep headers calm: grip, color dot and × appear on hover (Notion-like) */
+.obk-column-drag-handle,
+.obk-column-color-btn,
+.obk-column-remove-btn {
+	opacity: 0;
+	transition: opacity 0.1s ease;
+}
+
+.obk-column-header:hover .obk-column-drag-handle {
+	opacity: 0.5;
+}
+
+.obk-column-header:hover .obk-column-color-btn,
+.obk-column-header:hover .obk-column-remove-btn,
+.obk-column-color-btn:focus-visible {
+	opacity: 1;
+}
+
+.obk-column-drag-handle {
+	margin-left: -4px;
+	padding: 2px;
+}
+
+/* Title and count sit on the left like Notion; grip / color / buttons on the right */
+.obk-column-title {
+	order: 0;
+}
+
+.obk-column-count {
+	order: 1;
+}
+
+.obk-column-color-btn {
+	order: 2;
+}
+
+.obk-column-drag-handle {
+	order: 3;
+	margin-left: 0;
+}
+
+.obk-column-add-btn,
+.obk-column-remove-btn {
+	order: 4;
+}
+
+/* "Колонки на всю ширину": columns share the row equally, never narrower than 180px */
+.obk-view-container--fit .obk-column,
+.obk-view-container--fit .obk-board--list .obk-column {
+	flex: 1 1 0;
+	min-width: 180px;
+	max-width: none;
+}
+
+/* Hidden-cards column: stays as a drop target, cards not rendered */
+.obk-column-hide-btn {
+	order: 2;
+	width: 22px;
+	height: 22px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 4px;
+	color: var(--text-muted);
+	cursor: pointer;
+	opacity: 0;
+	--icon-size: 15px;
+	transition: opacity 0.1s ease;
+}
+
+.obk-column-header:hover .obk-column-hide-btn,
+.obk-column--cards-hidden .obk-column-hide-btn {
+	opacity: 1;
+}
+
+.obk-column-hide-btn:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+.obk-column--cards-hidden .obk-column-body {
+	min-height: 48px;
+}
+
+/* Sortable's drop preview inside a hidden column: keep it slim */
+.obk-column--cards-hidden .obk-column-body .obk-card {
+	opacity: 0.6;
+}
+
+/* Equal widths everywhere: a flex item's min-width defaults to its content
+   width when overflow is visible (swimlane mode), which let long titles or
+   nowrap properties push some columns wider than the slider value. */
+.obk-column,
+.obk-board--with-swimlanes .obk-column {
+	min-width: 0;
+}
+
+.obk-view-container--fit .obk-column,
+.obk-view-container--fit .obk-board--with-swimlanes .obk-column {
+	min-width: 180px;
+}
+
+.obk-card-title,
+.obk-card-property {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+/* Swimlane cells: stretch to the tallest cell of the lane (Notion rows) */
+.obk-swimlane-body {
+	align-items: stretch;
+}
+
+/* Card hover actions (✎ and ⋯), Notion-style */
+.obk-card {
+	position: relative;
+}
+
+.obk-card-actions {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	display: flex;
 	gap: 0;
-	min-height: 224px;
-	padding: 0 6px;
-	border-bottom: 0;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.1s ease;
+	z-index: 2;
 }
 
-.obk-column--collapsed .obk-column-heading {
-	flex: 0 0 auto;
-	flex-direction: column;
+.obk-card--hover .obk-card-actions,
+.obk-card:focus-within .obk-card-actions {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.obk-card-action-btn {
+	width: 26px;
+	height: 24px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--text-muted);
+	cursor: pointer;
+	--icon-size: 15px;
+}
+
+.obk-card-action-btn + .obk-card-action-btn {
+	border-left: 1px solid var(--background-modifier-border);
+}
+
+.obk-card-action-btn:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+.obk-card-action-btn:first-child {
+	border-radius: 5px 0 0 5px;
+}
+
+.obk-card-action-btn:last-child {
+	border-radius: 0 5px 5px 0;
+}
+
+.obk-card-rename-input {
+	width: 100%;
+	font: inherit;
+	font-weight: 500;
+	padding: 2px 6px !important;
+	height: auto !important;
+	background: var(--background-primary) !important;
+	border: 1px solid var(--interactive-accent) !important;
+	border-radius: 6px !important;
+}
+
+/* Hover-only header controls take no space until hovered, so narrow columns
+   keep their full title. */
+.obk-column-drag-handle,
+.obk-column-color-btn,
+.obk-column-remove-btn,
+.obk-column-add-btn,
+.obk-column-hide-btn {
+	display: none;
+}
+
+.obk-column-header:hover .obk-column-drag-handle,
+.obk-column-header:hover .obk-column-color-btn,
+.obk-column-header:hover .obk-column-remove-btn,
+.obk-column-header:hover .obk-column-add-btn,
+.obk-column-header:hover .obk-column-hide-btn,
+.obk-column--cards-hidden .obk-column-hide-btn {
+	display: flex;
+}
+
+/* Color popover sections */
+.obk-color-section-title {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-muted);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	margin-bottom: 6px;
+}
+
+.obk-color-swatches {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.obk-color-swatch--custom {
+	opacity: var(--obk-swatch-alpha, 1);
+}
+
+.obk-color-empty {
+	font-size: 12px;
+	color: var(--text-faint);
+}
+
+.obk-color-custom {
+	border-top: 1px solid var(--background-modifier-border);
+	padding-top: 10px;
+}
+
+.obk-color-row {
+	display: flex;
 	align-items: center;
 	gap: 8px;
-	margin-block: 8px;
+	margin-bottom: 8px;
 }
 
-.obk-column--collapsed .obk-column-title {
-	writing-mode: vertical-rl;
+.obk-color-input {
+	width: 40px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: none;
+	cursor: pointer;
+}
+
+.obk-color-hex {
+	flex: 1;
+	min-width: 0;
+	font-family: var(--font-monospace);
+	font-size: 13px;
+}
+
+.obk-color-label {
+	font-size: 12px;
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.obk-color-strength {
+	flex: 1;
+	min-width: 0;
+}
+
+.obk-color-strength-value {
+	width: 36px;
+	text-align: right;
+	font-size: 12px;
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.obk-color-save {
+	width: 100%;
+}
+
+.obk-color-probe {
+	display: none;
+}
+
+/* Show every card: release column height limits and let the Bases scroll area
+   scroll the whole board instead of each column independently. */
+.obk-view-container--show-all-cards {
+	height: auto;
 	overflow: visible;
 }
 
-.obk-column--collapsed .obk-column-drag-handle,
-.obk-column--collapsed .obk-column-toggle {
-	width: 28px;
-	min-width: 28px;
-	height: 48px;
-	padding: 16px 6px;
+.obk-view-container--show-all-cards .obk-board {
+	overflow-y: visible;
 }
 
-.obk-column--collapsed .obk-column-toggle {
-	margin-block-start: auto;
+.obk-view-container--show-all-cards .obk-column {
+	max-height: none;
+	overflow: visible;
 }
 
-.obk-column--collapsed .obk-column-body,
-.obk-column--collapsed .obk-column-add-btn,
-.obk-column--collapsed .obk-column-remove-btn {
+.obk-view-container--show-all-cards .obk-column-body {
+	max-height: none;
+	overflow-y: visible;
+}
+
+.obk-view-container--hide-property-labels .obk-card-property-label {
 	display: none;
+}
+
+.obk-card-property-wrap .obk-card-property-value {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.obk-card-property-wrap .obk-card-property-value p {
+	display: block;
+	margin: 0;
+}
+
+.obk-card-property-wrap .obk-card-property-value p + p,
+.obk-card-property-wrap .obk-card-property-value ol + ol,
+.obk-card-property-wrap .obk-card-property-value ul + ul,
+.obk-card-property-wrap .obk-card-property-value ol + ul,
+.obk-card-property-wrap .obk-card-property-value ul + ol,
+.obk-card-property-wrap .obk-card-property-value ol + p,
+.obk-card-property-wrap .obk-card-property-value ul + p {
+	margin-top: 1em;
+}
+
+.obk-card-property-wrap .obk-card-property-value ul,
+.obk-card-property-wrap .obk-card-property-value ol {
+	margin: 0;
+	padding-left: 1.5em;
 }

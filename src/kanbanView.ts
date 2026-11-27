@@ -1,5 +1,5 @@
-import type { BasesAllOptions, BasesEntry, BasesPropertyId, HoverPopover, QueryController } from 'obsidian';
-import { BasesView, Keymap, Notice, normalizePath, parsePropertyId } from 'obsidian';
+import type { BasesEntry, BasesPropertyId, HoverPopover, QueryController, ViewOption } from 'obsidian';
+import { BasesView, Keymap, Modal, Notice, normalizePath, parsePropertyId, parseYaml, setIcon } from 'obsidian';
 import {
 	createCard as createCardEl,
 	computeCardFingerprint,
@@ -15,7 +15,6 @@ import {
 } from './components/quickAdd.ts';
 import {
 	applyColumnColor as applyColumnColorEl,
-	applyColumnCollapsed,
 	createColumn as createColumnEl,
 	patchColumnCards as patchColumnCardsEl,
 	type ColumnRenderCtx,
@@ -26,31 +25,44 @@ import {
 	updateSwimlaneToggle as updateSwimlaneToggleEl,
 	sortSwimlaneValues,
 	getOrderedSwimlaneValues as getOrderedSwimlaneValuesEl,
+	countLaneEntries,
+	syncLaneRemoveButton,
 	type RowRenderCtx,
 	type RowCallbacks,
 } from './components/row.ts';
 import type { TFile } from 'obsidian';
 import Sortable from 'sortablejs';
 import {
-	COLOR_PALETTE,
 	CSS_CLASSES,
 	DATA_ATTRIBUTES,
 	DEBOUNCE_DELAY,
 	EMPTY_STATE_MESSAGES,
+	COLUMN_WIDTH,
 	HOVER_LINK_SOURCE_ID,
+	LIST_COLUMN_VALUE,
 	SORTABLE_CONFIG,
 	SORTABLE_GROUP,
 	SORTED_CARD_ORDER_NOTICE,
 	SWIMLANE_KEY_SEPARATOR,
+	UI_TEXT,
 	UNCATEGORIZED_LABEL,
 } from './constants.ts';
-import { mergeCardOrder } from './utils/cardOrder.ts';
 import type { DebouncedFn } from './utils/debounce.ts';
 import { debounce } from './utils/debounce.ts';
-import { cardDragAnimation } from './utils/dragAnimation.ts';
-import { ensureGroupExists, normalizePropertyValue } from './utils/grouping.ts';
-import { ConfirmColumnRemovalModal } from './confirmColumnRemovalModal.ts';
-import { parseAxisSort, sortAxisValues } from './utils/axisSort.ts';
+import {
+	ensureGroupExists,
+	getPropertyGroupValues,
+	moveMultiValueFrontmatter,
+	normalizePropertyValue,
+} from './utils/grouping.ts';
+import { detachedDiv } from './utils/dom.ts';
+import {
+	openColorPopover,
+	parseColorSpec,
+	type ColorPopoverHandle,
+	type CustomPaletteStore,
+} from './components/colorPicker.ts';
+import { DEFAULT_SETTINGS, type KanbanSettings } from './settings.ts';
 
 export interface LegacyData {
 	columnOrders: Record<string, string[]>;
@@ -92,15 +104,19 @@ export function isCollapsedLanes(value: unknown): value is Record<string, string
 	return isStringArrayRecord(value);
 }
 
-export class KanbanView extends BasesView {
-	private collapsedColumns = new Set<string>();
-	private columnRemovalModal: ConfirmColumnRemovalModal | null = null;
-	// Test ownership directly rather than relying on globally unique group IDs.
-	private readonly cardSortableGroup: Sortable.GroupOptions = {
-		name: SORTABLE_GROUP,
-		pull: (to) => this.ownsCardContainer(to.el),
-		put: (_to, from) => this.ownsCardContainer(from.el),
+/** Palette store used when the view is created without the plugin (tests). */
+export function createMemoryPaletteStore(initial: string[] = []): CustomPaletteStore {
+	let colors = [...initial];
+	return {
+		get: () => colors,
+		set: (next) => {
+			colors = [...next];
+			return Promise.resolve();
+		},
 	};
+}
+
+export class KanbanView extends BasesView {
 	type = 'kanban-view';
 	hoverPopover: HoverPopover | null = null;
 
@@ -111,12 +127,17 @@ export class KanbanView extends BasesView {
 	private swimlaneByPropertyId: BasesPropertyId | null = null;
 	private cardTitlePropertyId: BasesPropertyId | null = null;
 	private imagePropertyId: BasesPropertyId | null = null;
+	/** List mode: no column grouping, every card sits in one virtual column. */
+	private listMode = false;
+	/** Columns whose cards are hidden (drop target stays). From the "hiddenCardColumns" option. */
+	private _hiddenCardColumns: Set<string> = new Set();
+	private _lastHiddenKey: string | undefined = undefined;
 	private _columnSortables: Map<string, Sortable> = new Map();
 	private _entryMap: Map<string, BasesEntry> = new Map();
 	private swimlaneSortable: Sortable | null = null;
 	private swimlaneColumnSortables: Map<string | null, Sortable> = new Map();
 	private _debouncedRender: DebouncedFn<() => void>;
-	private activeColorPicker: HTMLElement | null = null;
+	private activeColorPicker: ColorPopoverHandle | null = null;
 
 	/**
 	 * In-memory display preferences — the single source of truth during a session.
@@ -137,12 +158,12 @@ export class KanbanView extends BasesView {
 	private _lastImageAspectRatio: number | undefined = undefined;
 	private _lastSwimlanePropertyId: BasesPropertyId | null | undefined = undefined;
 	private _lastQuickAddFolder: string | null | undefined = undefined;
-	private _lastAxisSortKey = '';
 	private _cardFingerprints: Map<string, string> = new Map();
 	// Column values empty across the whole board (every swimlane). Recomputed each
 	// render() and read via _buildColumnCtx so components can show a remove button
 	// without the board-wide map being threaded through every render function.
 	private _globallyEmptyColumns: Set<string> = new Set();
+	private _columnColorOrder: string[] = [];
 	private _deferredSortableListeners: Map<string, { el: HTMLElement; handler: () => void }> = new Map();
 
 	private _prefs: {
@@ -158,7 +179,8 @@ export class KanbanView extends BasesView {
 		columnColors: {}, // columnValue → colorName
 		collapsedLanes: new Set(),
 	};
-	private _prefsPropertyId: BasesPropertyId | null = null;
+	/** Prefs storage key: the group-by property id, or LIST_COLUMN_VALUE in list mode. */
+	private _prefsPropertyId: string | null = null;
 	private _prefsSwimlanePropertyId: BasesPropertyId | null = null;
 
 	/**
@@ -169,22 +191,14 @@ export class KanbanView extends BasesView {
 	private _dragging = false;
 	private _activeCardPath: string | null = null;
 
-	/**
-	 * Cross-cell drops whose frontmatter write has not been confirmed by the
-	 * query yet, mapped to the write chain that led to the card's current cell:
-	 * `intermediateKeys` are every cell the query may still transiently report
-	 * while catching up (each drop's source cell and earlier destinations), and
-	 * `toKey` is the destination of the latest write. The frontmatter write
-	 * triggers a re-render before the Bases query has caught up with the new
-	 * property value, so the very next render still reports a just-dropped
-	 * card under a cell it has since left. While that lasts, reconciliation
-	 * defers to the drop instead of the stale view; the pending move is
-	 * consumed once the query reports the card in the latest destination, in a
-	 * cell no write in the chain produced (an external change), or not at all.
-	 */
-	private _pendingMoves: Map<string, { intermediateKeys: string[]; toKey: string }> = new Map();
-
-	constructor(controller: QueryController, scrollEl: HTMLElement, legacyData: LegacyData | null = null) {
+	constructor(
+		controller: QueryController,
+		scrollEl: HTMLElement,
+		legacyData: LegacyData | null = null,
+		private readonly paletteStore: CustomPaletteStore = createMemoryPaletteStore(),
+		private readonly settings: KanbanSettings = DEFAULT_SETTINGS,
+		private readonly onCloseCallback: (() => void) | null = null,
+	) {
 		super(controller);
 		this.scrollEl = scrollEl;
 		this.containerEl = scrollEl.createDiv({ cls: CSS_CLASSES.VIEW_CONTAINER });
@@ -239,11 +253,17 @@ export class KanbanView extends BasesView {
 		this._debouncedRender();
 	}
 
+	onSettingsChanged(): void {
+		this.fullReset();
+		this.render();
+	}
+
 	private loadConfig(): void {
 		this.groupByPropertyId = this.config.getAsPropertyId('groupByProperty');
 		this.swimlaneByPropertyId = this.config.getAsPropertyId('swimlaneByProperty');
 		this.cardTitlePropertyId = this.config.getAsPropertyId('cardTitleProperty');
 		this.imagePropertyId = this.config.getAsPropertyId('imageProperty');
+		this.listMode = this.config.get('listMode') === true || !this.groupByPropertyId;
 	}
 
 	private triggerHoverPreview(linktext: string, sourcePath: string, event: MouseEvent, targetEl: HTMLElement): void {
@@ -266,7 +286,7 @@ export class KanbanView extends BasesView {
 		return swimlaneValue === null ? columnValue : `${swimlaneValue}${SWIMLANE_KEY_SEPARATOR}${columnValue}`;
 	}
 
-	private swimlanePrefsKey(groupPropertyId: BasesPropertyId, swimlanePropertyId: BasesPropertyId): string {
+	private swimlanePrefsKey(groupPropertyId: string, swimlanePropertyId: BasesPropertyId): string {
 		return `${groupPropertyId}${SWIMLANE_KEY_SEPARATOR}${swimlanePropertyId}`;
 	}
 
@@ -274,12 +294,9 @@ export class KanbanView extends BasesView {
 	 * Load display preferences from config for the given propertyId.
 	 * Called once when groupByPropertyId changes; subsequent renders reuse _prefs.
 	 */
-	private _loadPrefs(propertyId: BasesPropertyId, swimlanePropertyId: BasesPropertyId | null): void {
+	private _loadPrefs(propertyId: string, swimlanePropertyId: BasesPropertyId | null): void {
 		this._prefsPropertyId = propertyId;
 		this._prefsSwimlanePropertyId = swimlanePropertyId;
-		// A grouping-axis switch changes every cardOrders key, so pending moves
-		// recorded under the old axis can no longer be matched.
-		this._pendingMoves.clear();
 		const swimlaneScopedKey = swimlanePropertyId ? this.swimlanePrefsKey(propertyId, swimlanePropertyId) : null;
 
 		// Column order — with legacy migration
@@ -388,44 +405,28 @@ export class KanbanView extends BasesView {
 	private render(): void {
 		try {
 			const entries = this.data?.data || [];
-			const availablePropertyIds = this.allProperties || [];
 
-			if (!this.groupByPropertyId && availablePropertyIds.length === 0) {
-				this.fullReset();
-				this.containerEl.createDiv({
-					text: EMPTY_STATE_MESSAGES.NO_PROPERTIES,
-					cls: CSS_CLASSES.EMPTY_STATE,
-				});
-				return;
-			}
-			if (!this.groupByPropertyId) {
-				this.groupByPropertyId = availablePropertyIds[0];
-			}
-			// If groupByPropertyId is set but is no longer in availablePropertyIds
-			// (e.g. all notes with that property were removed), keep the configured
-			// value so the board renders from persisted prefs rather than switching
-			// to an unrelated property.
+			// List mode (no "Group by", or the "Список" toggle): one virtual column
+			// holding every card. Its prefs (card order, lanes) are stored under
+			// LIST_COLUMN_VALUE instead of a property id.
+			const columnPropertyId = this.listMode ? null : this.groupByPropertyId;
+			const prefsKey: string = columnPropertyId ?? LIST_COLUMN_VALUE;
 
 			// Swimlane on the same axis as the column group is meaningless — every
 			// lane would contain a single populated column. Treat as unset.
 			const swimlanePropertyId =
-				this.swimlaneByPropertyId && this.swimlaneByPropertyId !== this.groupByPropertyId
-					? this.swimlaneByPropertyId
-					: null;
+				this.swimlaneByPropertyId && this.swimlaneByPropertyId !== columnPropertyId ? this.swimlaneByPropertyId : null;
 
 			// Reload prefs when either grouping axis changes.
-			const groupChanged = this.groupByPropertyId !== this._prefsPropertyId;
+			const groupChanged = prefsKey !== this._prefsPropertyId;
 			if (groupChanged || swimlanePropertyId !== this._prefsSwimlanePropertyId) {
-				this._loadPrefs(this.groupByPropertyId, swimlanePropertyId);
+				this._loadPrefs(prefsKey, swimlanePropertyId);
 			}
+			if (this.listMode) this._prefs.columnOrder = [LIST_COLUMN_VALUE];
 
 			const hasNoEntries = entries.length === 0;
-			const rawCollapsedColumns = this.config.get('collapsedColumns');
-			this.collapsedColumns = new Set(
-				isCollapsedLanes(rawCollapsedColumns) ? (rawCollapsedColumns[this.groupByPropertyId] ?? []) : [],
-			);
 			const hasNoSavedColumns = this._prefs.columnOrder.length === 0;
-			if (hasNoEntries && hasNoSavedColumns) {
+			if (hasNoEntries && hasNoSavedColumns && !swimlanePropertyId) {
 				this.fullReset();
 				this.containerEl.createDiv({
 					text: EMPTY_STATE_MESSAGES.NO_ENTRIES,
@@ -443,11 +444,12 @@ export class KanbanView extends BasesView {
 			// runs against the union of columns across all lanes, so a single
 			// canonical column ordering is shared by every lane.
 			const groupedByLane = swimlanePropertyId
-				? this.groupEntriesBySwimlaneAndColumn(entries, swimlanePropertyId, this.groupByPropertyId)
+				? this.groupEntriesBySwimlaneAndColumn(entries, swimlanePropertyId, columnPropertyId)
 				: null;
 			const groupedEntries = groupedByLane
 				? this.flattenLanes(groupedByLane)
-				: this.groupEntriesByProperty(entries, this.groupByPropertyId);
+				: this.groupEntriesByProperty(entries, columnPropertyId);
+			if (this.listMode && !groupedEntries.has(LIST_COLUMN_VALUE)) groupedEntries.set(LIST_COLUMN_VALUE, []);
 			const sortActive = this.hasActiveSort();
 
 			// Drop card order entries that the live data proves wrong before they
@@ -497,11 +499,12 @@ export class KanbanView extends BasesView {
 				this._prefs.columnOrder = isInitialOrder ? [...newValues].sort() : [...this._prefs.columnOrder, ...newValues];
 				shouldPersistColumnOrder = true;
 			}
-			if (shouldPersistColumnOrder) {
+			if (shouldPersistColumnOrder && !this.listMode) {
 				this._persistPrefs();
 			}
 
 			const orderedValues = this.getOrderedColumnValues(liveValues);
+			this._columnColorOrder = [...orderedValues];
 
 			const currentOrderKey = JSON.stringify(this.config?.getOrder() ?? []);
 			const orderChanged = currentOrderKey !== this._lastOrderKey;
@@ -536,12 +539,16 @@ export class KanbanView extends BasesView {
 			const quickAddFolderChanged = currentQuickAddFolder !== this._lastQuickAddFolder;
 			this._lastQuickAddFolder = currentQuickAddFolder;
 
-			const axisSortKey = `${parseAxisSort(this.config?.get('columnSort'))}:${parseAxisSort(this.config?.get('swimlaneSort'))}`;
-			const axisSortChanged = axisSortKey !== this._lastAxisSortKey;
-			this._lastAxisSortKey = axisSortKey;
+			this._hiddenCardColumns = this.readHiddenCardColumns();
+			const currentHiddenKey = JSON.stringify([...this._hiddenCardColumns].sort());
+			const hiddenChanged = currentHiddenKey !== this._lastHiddenKey;
+			this._lastHiddenKey = currentHiddenKey;
+
+			this.applyColumnLayout();
 
 			const existingBoard = this.containerEl.querySelector<HTMLElement>(`.${CSS_CLASSES.BOARD}`);
 			const optionsChanged =
+				hiddenChanged ||
 				orderChanged ||
 				wrapChanged ||
 				cardTitleChanged ||
@@ -549,8 +556,7 @@ export class KanbanView extends BasesView {
 				imageFitChanged ||
 				imageAspectRatioChanged ||
 				swimlanePropertyChanged ||
-				quickAddFolderChanged ||
-				axisSortChanged;
+				quickAddFolderChanged;
 
 			const lanes = new Map<string | null, Map<string, BasesEntry[]>>();
 			if (groupedByLane) {
@@ -560,7 +566,8 @@ export class KanbanView extends BasesView {
 			}
 			const hasSwimlanes = groupedByLane !== null;
 			const existingIsSwimlane = existingBoard?.classList.contains(CSS_CLASSES.BOARD_WITH_SWIMLANES) ?? false;
-			const modeChanged = hasSwimlanes !== existingIsSwimlane;
+			const existingIsList = existingBoard?.classList.contains(CSS_CLASSES.BOARD_LIST_MODE) ?? false;
+			const modeChanged = hasSwimlanes !== existingIsSwimlane || this.listMode !== existingIsList;
 
 			// A column is "globally empty" when no entry has its value anywhere on the
 			// board — across every swimlane, not just one. Such columns only persist
@@ -616,6 +623,7 @@ export class KanbanView extends BasesView {
 		const boardEl = this.containerEl.createDiv({
 			cls: hasSwimlanes ? `${CSS_CLASSES.BOARD} ${CSS_CLASSES.BOARD_WITH_SWIMLANES}` : CSS_CLASSES.BOARD,
 		});
+		boardEl.classList.toggle(CSS_CLASSES.BOARD_LIST_MODE, this.listMode);
 
 		if (hasSwimlanes) {
 			const liveLaneValues = [...lanes.keys()].filter((k): k is string => k !== null);
@@ -643,6 +651,7 @@ export class KanbanView extends BasesView {
 				if (bodyEl) this.swimlaneColumnSortables.set(laneValue, this._createColumnSortable(bodyEl));
 			});
 
+			boardEl.appendChild(this.createAddLaneButton());
 			this.initializeSwimlaneSortable(boardEl);
 		} else {
 			const colEntries = lanes.get(null) ?? new Map<string, BasesEntry[]>();
@@ -662,7 +671,7 @@ export class KanbanView extends BasesView {
 		return {
 			...this._buildColumnCtx(),
 			collapsedLanes: this._prefs.collapsedLanes,
-			swimlaneReorderEnabled: parseAxisSort(this.config?.get('swimlaneSort')) === 'manual',
+			laneLabel: (laneValue) => this.laneLabel(laneValue),
 		};
 	}
 
@@ -672,6 +681,7 @@ export class KanbanView extends BasesView {
 			onToggleCollapsed: (laneVal, laneEl, toggleBtn) => this.toggleSwimlaneCollapsed(laneVal, laneEl, toggleBtn),
 			attachCardSortable: (body, key) => this.attachCardSortable(body, key),
 			cardOrderKey: (laneVal, colVal) => this.cardOrderKey(laneVal, colVal),
+			onRemoveLane: (laneVal, laneEl) => this.removeLane(laneVal, laneEl),
 		};
 	}
 
@@ -691,7 +701,6 @@ export class KanbanView extends BasesView {
 
 	private _createColumnSortable(containerEl: HTMLElement): Sortable {
 		return new Sortable(containerEl, {
-			disabled: parseAxisSort(this.config?.get('columnSort')) !== 'manual',
 			animation: SORTABLE_CONFIG.ANIMATION_DURATION,
 			handle: `.${CSS_CLASSES.COLUMN_DRAG_HANDLE}`,
 			draggable: `.${CSS_CLASSES.COLUMN}`,
@@ -718,9 +727,12 @@ export class KanbanView extends BasesView {
 		}
 
 		this.swimlaneSortable = new Sortable(boardEl, {
-			disabled: parseAxisSort(this.config?.get('swimlaneSort')) !== 'manual',
 			animation: SORTABLE_CONFIG.ANIMATION_DURATION,
-			handle: `.${CSS_CLASSES.SWIMLANE_DRAG_HANDLE}`,
+			// The whole lane header is the grip (Notion-style); buttons inside it
+			// stay clickable.
+			handle: `.${CSS_CLASSES.SWIMLANE_HEADER}`,
+			filter: `.${CSS_CLASSES.SWIMLANE_TOGGLE}, .${CSS_CLASSES.SWIMLANE_REMOVE_BTN}`,
+			preventOnFilter: false,
 			draggable: `.${CSS_CLASSES.SWIMLANE}`,
 			ghostClass: CSS_CLASSES.SWIMLANE_GHOST,
 			dragClass: CSS_CLASSES.SWIMLANE_DRAGGING,
@@ -735,10 +747,6 @@ export class KanbanView extends BasesView {
 	}
 
 	private handleSwimlaneDrop(boardEl: HTMLElement): void {
-		if (parseAxisSort(this.config?.get('swimlaneSort')) !== 'manual') {
-			this.render();
-			return;
-		}
 		const lanes = boardEl.querySelectorAll(`.${CSS_CLASSES.SWIMLANE}`);
 		const order = Array.from(lanes)
 			.map((lane) => lane.getAttribute(DATA_ATTRIBUTES.SWIMLANE_VALUE))
@@ -748,10 +756,6 @@ export class KanbanView extends BasesView {
 	}
 
 	private handleSwimlaneColumnDrop(evt: Sortable.SortableEvent): void {
-		if (parseAxisSort(this.config?.get('columnSort')) !== 'manual') {
-			this.render();
-			return;
-		}
 		if (!this._prefsPropertyId || !evt.to.instanceOf(HTMLElement)) return;
 
 		const order = Array.from(evt.to.children)
@@ -853,10 +857,9 @@ export class KanbanView extends BasesView {
 					if (laneEl) {
 						// Update lane count
 						const countEl = laneEl.querySelector(`.${CSS_CLASSES.SWIMLANE_COUNT}`);
-						if (countEl) {
-							const count = orderedColumnValues.reduce((sum, col) => sum + (laneEntries.get(col)?.length ?? 0), 0);
-							countEl.textContent = `${count}`;
-						}
+						const count = countLaneEntries(laneEntries, orderedColumnValues);
+						if (countEl) countEl.textContent = `${count}`;
+						syncLaneRemoveButton(laneEl, laneValue, count, this._buildRowCallbacks());
 						// Patch columns within lane body
 						const bodyEl = laneEl.querySelector<HTMLElement>(`.${CSS_CLASSES.SWIMLANE_BODY}`);
 						if (bodyEl) this._patchColumns(bodyEl, orderedColumnValues, laneEntries, laneValue);
@@ -869,6 +872,9 @@ export class KanbanView extends BasesView {
 				const laneEl = existingLanes.get(laneValue);
 				if (laneEl) boardEl.appendChild(laneEl);
 			});
+			boardEl.appendChild(
+				boardEl.querySelector<HTMLElement>(`.${CSS_CLASSES.ADD_LANE_BTN}`) ?? this.createAddLaneButton(),
+			);
 
 			if (!this.swimlaneSortable) this.initializeSwimlaneSortable(boardEl);
 		} else {
@@ -936,6 +942,7 @@ export class KanbanView extends BasesView {
 		});
 
 		// Add new columns or patch existing
+		const columnColors = this._buildColumnCtx().prefs.columnColors;
 		orderedColumnValues.forEach((colValue) => {
 			const entries = groupedEntries.get(colValue) ?? [];
 			if (!existingColumns.has(colValue)) {
@@ -962,7 +969,10 @@ export class KanbanView extends BasesView {
 				}
 			} else {
 				const colEl = existingColumns.get(colValue);
-				if (colEl) this.patchColumnCards(colEl, entries);
+				if (colEl) {
+					this.applyColumnColor(colEl, columnColors[colValue] ?? null);
+					this.patchColumnCards(colEl, entries);
+				}
 			}
 		});
 
@@ -979,22 +989,19 @@ export class KanbanView extends BasesView {
 
 	private patchColumnCards(columnEl: HTMLElement, newEntries: BasesEntry[]): void {
 		patchColumnCardsEl(columnEl, newEntries, this._buildColumnCtx(), this._buildColumnCallbacks());
-		const value = columnEl.getAttribute(DATA_ATTRIBUTES.COLUMN_VALUE);
-		const lane = columnEl.closest(`.${CSS_CLASSES.SWIMLANE}`)?.getAttribute(DATA_ATTRIBUTES.SWIMLANE_VALUE) ?? null;
-		if (value !== null) {
-			this._columnSortables.get(this.cardOrderKey(lane, value))?.option('animation', cardDragAnimation(newEntries.length));
-		}
 	}
 
-	private groupEntriesByProperty(entries: BasesEntry[], propertyId: BasesPropertyId): Map<string, BasesEntry[]> {
+	private groupEntriesByProperty(entries: BasesEntry[], propertyId: BasesPropertyId | null): Map<string, BasesEntry[]> {
 		const grouped = new Map<string, BasesEntry[]>();
+		if (!propertyId) {
+			grouped.set(LIST_COLUMN_VALUE, [...entries]);
+			return grouped;
+		}
 
 		entries.forEach((entry) => {
 			try {
-				const propValue = entry.getValue(propertyId);
-				const value = normalizePropertyValue(propValue);
-				const group = ensureGroupExists(grouped, value);
-				group.push(entry);
+				const values = getPropertyGroupValues(entry.getValue(propertyId), this.settings.multiValueGrouping);
+				values.forEach((value) => ensureGroupExists(grouped, value).push(entry));
 			} catch (error) {
 				console.warn('Error processing entry:', entry.file.path, error);
 				const uncategorizedGroup = ensureGroupExists(grouped, UNCATEGORIZED_LABEL);
@@ -1012,7 +1019,7 @@ export class KanbanView extends BasesView {
 	private groupEntriesBySwimlaneAndColumn(
 		entries: BasesEntry[],
 		swimlanePropertyId: BasesPropertyId,
-		columnPropertyId: BasesPropertyId,
+		columnPropertyId: BasesPropertyId | null,
 	): Map<string, Map<string, BasesEntry[]>> {
 		const grouped = new Map<string, Map<string, BasesEntry[]>>();
 
@@ -1026,19 +1033,21 @@ export class KanbanView extends BasesView {
 
 		entries.forEach((entry) => {
 			let laneKey = UNCATEGORIZED_LABEL;
-			let columnKey = UNCATEGORIZED_LABEL;
+			let columnKeys = [columnPropertyId ? UNCATEGORIZED_LABEL : LIST_COLUMN_VALUE];
 			try {
 				laneKey = normalizePropertyValue(entry.getValue(swimlanePropertyId));
 			} catch (error) {
 				console.warn('Error reading swimlane property for entry:', entry.file.path, error);
 			}
 			try {
-				columnKey = normalizePropertyValue(entry.getValue(columnPropertyId));
+				if (columnPropertyId) {
+					columnKeys = getPropertyGroupValues(entry.getValue(columnPropertyId), this.settings.multiValueGrouping);
+				}
 			} catch (error) {
 				console.warn('Error reading column property for entry:', entry.file.path, error);
 			}
 			const lane = ensureLane(laneKey);
-			ensureGroupExists(lane, columnKey).push(entry);
+			columnKeys.forEach((columnKey) => ensureGroupExists(lane, columnKey).push(entry));
 		});
 
 		return grouped;
@@ -1058,13 +1067,7 @@ export class KanbanView extends BasesView {
 	}
 
 	private getOrderedSwimlaneValues(liveValues: string[]): string[] {
-		const values = getOrderedSwimlaneValuesEl(
-			liveValues,
-			this._prefs.swimlaneOrder,
-			this.config.get('showEmptySwimlanes') !== false,
-		);
-		const sort = parseAxisSort(this.config?.get('swimlaneSort'));
-		return sort === 'manual' ? values : sortAxisValues(values, sort);
+		return getOrderedSwimlaneValuesEl(liveValues, this._prefs.swimlaneOrder);
 	}
 
 	/**
@@ -1085,15 +1088,24 @@ export class KanbanView extends BasesView {
 	}
 
 	private _buildColumnCtx(): ColumnRenderCtx {
+		const columnColors = { ...this._prefs.columnColors };
+		if (this.settings.autoColumnColors && !this.listMode) {
+			const palette = this.paletteStore.get().filter((spec) => parseColorSpec(spec) !== null);
+			this._columnColorOrder.forEach((value, index) => {
+				if (!columnColors[value] && palette.length > 0) columnColors[value] = palette[index % palette.length];
+			});
+		}
 		return {
+			doc: this.containerEl.doc,
 			card: this._buildCardCtx(),
 			cardCb: this._buildCardCallbacks(),
-			prefs: { columnColors: this._prefs.columnColors, collapsedColumns: this.collapsedColumns },
+			prefs: { columnColors },
 			dragging: this._dragging,
 			cardFingerprints: this._cardFingerprints,
 			globallyEmptyColumns: this._globallyEmptyColumns,
-			metadataCache: this.app?.metadataCache ?? null,
-			columnReorderEnabled: parseAxisSort(this.config?.get('columnSort')) === 'manual',
+			columnLabel: (value) => this.columnLabel(value),
+			listMode: this.listMode,
+			hiddenCardColumns: this._hiddenCardColumns,
 		};
 	}
 
@@ -1102,9 +1114,10 @@ export class KanbanView extends BasesView {
 			applyColumnColor: (el, name) => this.applyColumnColor(el, name),
 			onColorPickerClick: (anchor, col, val) => this.openColorPicker(anchor, col, val),
 			onRemoveColumn: (val, el) => this.removeColumn(val, el),
-			onToggleColumn: (value) => this.toggleColumnCollapsed(value),
 			createAddButton: (colVal, laneVal) => this.createAddButton(colVal, laneVal),
 			getQuickAddFolder: () => this.getQuickAddFolder(),
+			onNewTask: (title, colVal, laneVal) => this.createNewTask(title, colVal, laneVal),
+			onToggleHiddenCards: (colVal) => this.toggleHiddenCards(colVal),
 		};
 	}
 
@@ -1116,32 +1129,18 @@ export class KanbanView extends BasesView {
 		return createColumnEl(value, entries, options, this._buildColumnCtx(), this._buildColumnCallbacks());
 	}
 
-	private toggleColumnCollapsed(value: string): void {
-		const property = this._prefsPropertyId;
-		if (!property) return;
-		const raw = this.config.get('collapsedColumns');
-		const collapsed = new Set(isCollapsedLanes(raw) ? (raw[property] ?? []) : []);
-		if (collapsed.has(value)) collapsed.delete(value);
-		else collapsed.add(value);
-		this._persistConfigKey('collapsedColumns', isCollapsedLanes, [...collapsed], property);
-		this.collapsedColumns = collapsed;
-		this.containerEl.querySelectorAll<HTMLElement>(`.${CSS_CLASSES.COLUMN}`).forEach((column) => {
-			if (column.getAttribute(DATA_ATTRIBUTES.COLUMN_VALUE) === value) {
-				applyColumnCollapsed(column, collapsed.has(value));
-			}
-		});
-	}
-
 	private _buildCardCtx(): CardRenderCtx {
 		return {
 			app: this.app,
 			component: this,
-			groupByPropertyId: this.groupByPropertyId,
+			doc: this.containerEl.doc,
+			groupByPropertyId: this.listMode ? null : this.groupByPropertyId,
 			cardTitlePropertyId: this.cardTitlePropertyId,
 			imagePropertyId: this.imagePropertyId,
 			imageFit: this._lastImageFit ?? 'cover',
 			imageAspectRatio: this._lastImageAspectRatio ?? 0.5,
 			wrapValues: this._lastWrapValue ?? false,
+			showContentIcon: this.settings.showContentIcon,
 			order: this.config?.getOrder() ?? [],
 			getDisplayName: (id) => this.config?.getDisplayName(id) ?? id,
 		};
@@ -1152,6 +1151,8 @@ export class KanbanView extends BasesView {
 			onHoverPreview: (lt, sp, e, el) => this.triggerHoverPreview(lt, sp, e, el),
 			onSetActiveCard: (path) => this.setActiveCard(path),
 			onOpenInBackgroundTab: (file) => this.openInBackgroundTab(file),
+			onRenamed: (oldPath, newPath) => this.handleCardPathChanged(oldPath, newPath),
+			onDuplicated: (originalPath, copyPath) => this.handleCardDuplicated(originalPath, copyPath),
 		};
 	}
 
@@ -1164,52 +1165,34 @@ export class KanbanView extends BasesView {
 	}
 
 	private openColorPicker(anchorEl: HTMLElement, columnEl: HTMLElement, columnValue: string): void {
-		this.activeColorPicker?.remove();
-		this.activeColorPicker = null;
-
-		const popover = createDiv({ cls: CSS_CLASSES.COLUMN_COLOR_POPOVER });
-
-		const currentColor = columnEl.getAttribute(DATA_ATTRIBUTES.COLUMN_COLOR);
-
-		const noneSwatch = popover.createDiv({ cls: [CSS_CLASSES.COLUMN_COLOR_SWATCH, CSS_CLASSES.COLUMN_COLOR_NONE] });
-		if (!currentColor) noneSwatch.classList.add(CSS_CLASSES.COLUMN_COLOR_SWATCH_ACTIVE);
-		noneSwatch.title = 'No color';
-		noneSwatch.addEventListener('click', () => {
-			this.applyColumnColor(columnEl, null);
-			delete this._prefs.columnColors[columnValue];
-			this._persistPrefs();
-			popover.remove();
-			this.activeColorPicker = null;
-		});
-
-		for (const color of COLOR_PALETTE) {
-			const swatch = popover.createDiv({ cls: CSS_CLASSES.COLUMN_COLOR_SWATCH });
-			swatch.style.background = color.cssVar;
-			swatch.title = color.name;
-			if (currentColor === color.name) swatch.classList.add(CSS_CLASSES.COLUMN_COLOR_SWATCH_ACTIVE);
-			swatch.addEventListener('click', () => {
-				this.applyColumnColor(columnEl, color.name);
-				this._prefs.columnColors[columnValue] = color.name;
-				this._persistPrefs();
-				popover.remove();
-				this.activeColorPicker = null;
-			});
-		}
-
-		const rect = anchorEl.getBoundingClientRect();
-		popover.style.top = `${rect.bottom + 4}px`;
-		popover.style.left = `${rect.left}px`;
-		anchorEl.doc.body.appendChild(popover);
-		this.activeColorPicker = popover;
-
-		const dismiss = (e: MouseEvent) => {
-			if (e.target instanceof Node && !popover.contains(e.target) && e.target !== anchorEl) {
-				popover.remove();
-				this.activeColorPicker = null;
-				anchorEl.doc.removeEventListener('click', dismiss);
-			}
+		this.closeColorPicker();
+		// The same column value is rendered once per swimlane; color them all.
+		const applyAll = (spec: string | null) => {
+			const els = Array.from(this.containerEl.querySelectorAll<HTMLElement>(`.${CSS_CLASSES.COLUMN}`)).filter(
+				(el) => el.getAttribute(DATA_ATTRIBUTES.COLUMN_VALUE) === columnValue,
+			);
+			(els.length ? els : [columnEl]).forEach((el) => this.applyColumnColor(el, spec));
 		};
-		anchorEl.doc.addEventListener('click', dismiss);
+		this.activeColorPicker = openColorPopover({
+			anchorEl,
+			current: this._prefs.columnColors[columnValue] ?? null,
+			palette: this.paletteStore,
+			onPreview: applyAll,
+			onCommit: (spec) => {
+				applyAll(spec);
+				if (spec) this._prefs.columnColors[columnValue] = spec;
+				else delete this._prefs.columnColors[columnValue];
+				this._persistPrefs();
+			},
+			onClose: () => {
+				this.activeColorPicker = null;
+			},
+		});
+	}
+
+	private closeColorPicker(): void {
+		this.activeColorPicker?.close();
+		this.activeColorPicker = null;
 	}
 
 	private getQuickAddFolder(): string | null {
@@ -1220,13 +1203,33 @@ export class KanbanView extends BasesView {
 		return normalizePath(trimmed);
 	}
 
+	private async getViewFilters(): Promise<unknown> {
+		const configured = this.config?.get('filters');
+		if (configured) return configured;
+		const file = this.app?.workspace.getActiveFile();
+		if (!file || file.extension !== 'base') return null;
+		try {
+			const base: unknown = parseYaml(await this.app.vault.read(file));
+			if (!isRecord(base) || !Array.isArray(base.views)) return null;
+			const view: unknown = base.views.find(
+				(candidate) => isRecord(candidate) && candidate.type === this.type && candidate.name === this.config?.name,
+			);
+			if (!isRecord(view)) return null;
+			return { and: [base.filters, view.filters] };
+		} catch (error) {
+			console.error('Could not read Base filters for quick add:', error);
+			return null;
+		}
+	}
+
 	private _buildQuickAddCtx(): QuickAddCtx {
 		return {
 			app: this.app,
 			doc: this.containerEl.doc,
-			prefsPropertyId: this._prefsPropertyId,
+			prefsPropertyId: this.listMode ? null : this.groupByPropertyId,
 			prefsSwimlanePropertyId: this._prefsSwimlanePropertyId,
 			quickAddFolder: this.getQuickAddFolder(),
+			getViewFilters: () => (this.listMode ? this.getViewFilters() : Promise.resolve(null)),
 		};
 	}
 
@@ -1252,6 +1255,203 @@ export class KanbanView extends BasesView {
 
 	private closeNativeNewItemPopover(): void {
 		closeNativeNewItemPopoverEl(this.containerEl.doc);
+	}
+
+	/**
+	 * Values from the "Скрывать карточки в колонках" option. Matching ignores
+	 * case and surrounding spaces so "выполнена" hides the "Выполнена" column.
+	 * Stored with the user's spelling; resolved against live column values.
+	 */
+	private readHiddenCardColumns(): Set<string> {
+		const raw = this.config?.get('hiddenCardColumns');
+		const wanted = new Set(
+			(Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [])
+				.filter((v): v is string => typeof v === 'string')
+				.map((v) => v.trim().toLowerCase())
+				.filter((v) => v !== ''),
+		);
+		const result = new Set<string>();
+		if (wanted.size === 0) return result;
+		for (const value of this._prefs.columnOrder) {
+			if (wanted.has(value.trim().toLowerCase())) result.add(value);
+		}
+		return result;
+	}
+
+	private toggleHiddenCards(columnValue: string): void {
+		const raw = this.config?.get('hiddenCardColumns');
+		const current = (Array.isArray(raw) ? raw : []).filter((v): v is string => typeof v === 'string');
+		const key = columnValue.trim().toLowerCase();
+		const isHidden = current.some((v) => v.trim().toLowerCase() === key);
+		const next = isHidden ? current.filter((v) => v.trim().toLowerCase() !== key) : [...current, columnValue];
+		this.config?.set('hiddenCardColumns', next);
+		this.render();
+	}
+
+	private applyColumnLayout(): void {
+		const fit = this.config?.get('fitColumns') === true;
+		const raw = Number(this.config?.get('columnWidth'));
+		const fallback = this.listMode ? COLUMN_WIDTH.DEFAULT_LIST : COLUMN_WIDTH.DEFAULT;
+		const width =
+			Number.isFinite(raw) && raw > 0 ? Math.min(COLUMN_WIDTH.MAX, Math.max(COLUMN_WIDTH.MIN, raw)) : fallback;
+		this.containerEl.style.setProperty('--obk-column-width', `${width}px`);
+		this.containerEl.classList.toggle(CSS_CLASSES.VIEW_CONTAINER_FIT, fit);
+		this.containerEl.classList.toggle(
+			CSS_CLASSES.VIEW_CONTAINER_SHOW_ALL_CARDS,
+			this.config?.get('showAllCards') === true,
+		);
+		this.containerEl.classList.toggle(
+			CSS_CLASSES.VIEW_CONTAINER_HIDE_PROPERTY_LABELS,
+			this.config?.get('hidePropertyLabels') === true,
+		);
+	}
+
+	/** Keep a renamed card in its manual slot (card order is stored by path). */
+	private handleCardPathChanged(oldPath: string, newPath: string): void {
+		let changed = false;
+		for (const [key, paths] of Object.entries(this._prefs.cardOrders)) {
+			const idx = paths.indexOf(oldPath);
+			if (idx === -1) continue;
+			const next = [...paths];
+			next[idx] = newPath;
+			this._prefs.cardOrders[key] = next;
+			changed = true;
+		}
+		if (changed) this._persistPrefs();
+	}
+
+	/** Place a duplicated card right below its original (Notion behaviour). */
+	private handleCardDuplicated(originalPath: string, copyPath: string): void {
+		let changed = false;
+		for (const [key, paths] of Object.entries(this._prefs.cardOrders)) {
+			const idx = paths.indexOf(originalPath);
+			if (idx === -1 || paths.includes(copyPath)) continue;
+			const next = [...paths];
+			next.splice(idx + 1, 0, copyPath);
+			this._prefs.cardOrders[key] = next;
+			changed = true;
+		}
+		if (changed) this._persistPrefs();
+	}
+
+	/** Display label for a property's name (uses the Base's display name). */
+	private propertyLabel(propertyId: BasesPropertyId | null): string {
+		if (!propertyId) return '';
+		const display = this.config?.getDisplayName(propertyId);
+		return display || parsePropertyId(propertyId).name;
+	}
+
+	private columnLabel(value: string): string {
+		if (value === LIST_COLUMN_VALUE) return this.config?.name || UI_TEXT.LIST_TITLE;
+		if (value === UNCATEGORIZED_LABEL) return UI_TEXT.emptyValueLabel(this.propertyLabel(this.groupByPropertyId));
+		return value;
+	}
+
+	private laneLabel(value: string): string {
+		if (value === UNCATEGORIZED_LABEL) return UI_TEXT.emptyValueLabel(this.propertyLabel(this._prefsSwimlanePropertyId));
+		return value;
+	}
+
+	/**
+	 * Folder for notes created with "+ Новая задача": the configured
+	 * "Add card to column folder", otherwise the folder most of the board's
+	 * notes already live in, otherwise Obsidian's default location (null).
+	 */
+	private resolveNewTaskFolder(): string | null {
+		const configured = this.getQuickAddFolder();
+		if (configured) return configured;
+		const counts = new Map<string, number>();
+		for (const entry of this.data?.data ?? []) {
+			const folder = entry.file.parent?.path ?? '';
+			counts.set(folder, (counts.get(folder) ?? 0) + 1);
+		}
+		let best: string | null = null;
+		let bestCount = 0;
+		counts.forEach((count, folder) => {
+			if (count > bestCount) {
+				best = folder;
+				bestCount = count;
+			}
+		});
+		// Notes at the vault root: let Obsidian's default location decide.
+		if (best === null || best === '' || best === '/') return null;
+		return best;
+	}
+
+	private async createNewTask(title: string, columnValue: string, swimlaneValue: string | null): Promise<void> {
+		await createQuickAddCardEl(
+			title,
+			columnValue,
+			swimlaneValue,
+			{ ...this._buildQuickAddCtx(), quickAddFolder: this.resolveNewTaskFolder() },
+			this._buildQuickAddCallbacks(),
+		);
+	}
+
+	/** "+ Добавить группу" row at the bottom of a swimlane board. */
+	private createAddLaneButton(): HTMLElement {
+		const btn = detachedDiv(this.containerEl.doc);
+		btn.className = CSS_CLASSES.ADD_LANE_BTN;
+		btn.setAttribute('role', 'button');
+		btn.setAttribute('tabindex', '0');
+		const iconEl = btn.createSpan({ cls: 'obk-add-lane-icon' });
+		setIcon(iconEl, 'plus');
+		btn.createSpan({ text: UI_TEXT.ADD_GROUP });
+		const open = () => {
+			if (!this.app) return;
+			new AddLaneModal(this.app, (name) => this.addLane(name)).open();
+		};
+		btn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			open();
+		});
+		btn.addEventListener('keydown', (e) => {
+			if (e.key !== 'Enter' && e.key !== ' ') return;
+			e.preventDefault();
+			open();
+		});
+		return btn;
+	}
+
+	/** Add an (initially empty) lane; it is kept in swimlaneOrder so it renders. */
+	private addLane(rawName: string): void {
+		const name = rawName.trim();
+		if (!name || !this._prefsSwimlanePropertyId) return;
+		if (name === UNCATEGORIZED_LABEL || this._prefs.swimlaneOrder.includes(name)) {
+			new Notice(`Группа «${name}» уже есть.`);
+			return;
+		}
+		this._prefs.swimlaneOrder = [...this._prefs.swimlaneOrder, name];
+		this._prefs.collapsedLanes.delete(name);
+		this._persistPrefs();
+		this.render();
+	}
+
+	/** Forget an empty lane (mirrors removeColumn). */
+	private removeLane(value: string, laneEl: HTMLElement): void {
+		this._prefs.swimlaneOrder = this._prefs.swimlaneOrder.filter((v) => v !== value);
+		this._prefs.collapsedLanes.delete(value);
+		this._persistPrefs();
+		const colSortable = this.swimlaneColumnSortables.get(value);
+		if (colSortable) {
+			colSortable.destroy();
+			this.swimlaneColumnSortables.delete(value);
+		}
+		const prefix = `${value}${SWIMLANE_KEY_SEPARATOR}`;
+		for (const key of [...this._columnSortables.keys()]) {
+			if (key.startsWith(prefix)) {
+				this._columnSortables.get(key)?.destroy();
+				this._columnSortables.delete(key);
+			}
+		}
+		for (const key of [...this._deferredSortableListeners.keys()]) {
+			if (key.startsWith(prefix)) {
+				const deferred = this._deferredSortableListeners.get(key);
+				deferred?.el.removeEventListener('pointerdown', deferred.handler);
+				this._deferredSortableListeners.delete(key);
+			}
+		}
+		laneEl.remove();
 	}
 
 	private detachColumn(value: string, colEl: HTMLElement): void {
@@ -1296,57 +1496,27 @@ export class KanbanView extends BasesView {
 	}
 
 	private removeColumn(value: string, columnEl: HTMLElement): void {
-		if (!this._prefsPropertyId || this.columnRemovalModal) return;
-		const propertyId = this._prefsPropertyId;
-		const groupOption = this.config.getAsPropertyId('groupByProperty');
-		const swimlaneOption = this.config.getAsPropertyId('swimlaneByProperty');
-		this.columnRemovalModal = new ConfirmColumnRemovalModal(
-			this.app,
-			value,
-			() => {
-				// The board can change while the modal is open. A stale confirmation
-				// must not remove a different grouping's column or a newly populated one.
-				if (
-					propertyId !== this._prefsPropertyId ||
-					groupOption !== this.config.getAsPropertyId('groupByProperty') ||
-					swimlaneOption !== this.config.getAsPropertyId('swimlaneByProperty')
-				) {
-					return;
-				}
-				if (this.data.data.some((entry) => normalizePropertyValue(entry.getValue(propertyId)) === value)) return;
-				const orders = this.config.get('columnOrders');
-				if (!isColumnOrders(orders) || !orders[propertyId]?.includes(value)) return;
-				// Remove from the latest order, not the modal's old snapshot, and
-				// write only this preference so other panes' changes survive.
-				this._prefs.columnOrder = orders[propertyId].filter((v) => v !== value);
-				this._persistConfigKey('columnOrders', isColumnOrders, this._prefs.columnOrder, propertyId);
-				this.detachColumn(value, columnEl);
-			},
-			() => {
-				this.columnRemovalModal = null;
-			},
-		);
-		this.columnRemovalModal.open();
-	}
-
-	private ownsCardContainer(body: HTMLElement): boolean {
-		return body.closest(`.${CSS_CLASSES.VIEW_CONTAINER}`) === this.containerEl;
+		if (!this._prefsPropertyId) return;
+		this._prefs.columnOrder = this._prefs.columnOrder.filter((v) => v !== value);
+		this._persistPrefs();
+		this.detachColumn(value, columnEl);
 	}
 
 	private attachCardSortable(body: HTMLElement, value: string): void {
 		const sortable = new Sortable(body, {
-			group: this.cardSortableGroup,
-			// If the pointer leaves valid cells (including another view), discard
-			// any local preview traversed on the way there.
-			revertOnSpill: true,
+			group: SORTABLE_GROUP,
 
-			animation: cardDragAnimation(body.children.length),
+			animation: SORTABLE_CONFIG.ANIMATION_DURATION,
 
 			// require a press-and-hold before drag begins on touch so that
 			// swiping to scroll a column isn't mistaken for a card drag
 			delay: SORTABLE_CONFIG.TOUCH_DELAY,
 			delayOnTouchOnly: true,
 			touchStartThreshold: SORTABLE_CONFIG.TOUCH_START_THRESHOLD,
+
+			// Hover buttons and the inline rename input never start a drag.
+			filter: `.${CSS_CLASSES.CARD_ACTIONS}, .${CSS_CLASSES.CARD_RENAME_INPUT}`,
+			preventOnFilter: false,
 
 			// Keep same-column sorting enabled so Sortable can report whether the
 			// user actually tried to move a card. Sorted boards snap back in
@@ -1376,15 +1546,6 @@ export class KanbanView extends BasesView {
 		}
 
 		const cardEl = evt.item;
-		if (!this.ownsCardContainer(evt.from) || !this.ownsCardContainer(evt.to)) {
-			// Defense in depth: even a stale/external drop event must not persist
-			// another view's grouping values or leave a false-success preview.
-			if (this.ownsCardContainer(evt.from)) {
-				const index = evt.oldIndex ?? evt.oldDraggableIndex ?? evt.from.children.length;
-				evt.from.insertBefore(cardEl, evt.from.children[index] ?? null);
-			}
-			return;
-		}
 		const entryPath = cardEl.getAttribute(DATA_ATTRIBUTES.ENTRY_PATH);
 
 		if (!entryPath) {
@@ -1426,13 +1587,11 @@ export class KanbanView extends BasesView {
 			: null;
 		const newLaneValue = swimlaneActive ? newLaneEl.getAttribute(DATA_ATTRIBUTES.SWIMLANE_VALUE) : null;
 
-		// Capture only the visible order, retaining the saved hidden paths.
-		const saveColumnOrder = (key: string, bodyEl: Element): void => {
-			const paths = Array.from(bodyEl.querySelectorAll(`.${CSS_CLASSES.CARD}`))
+		// Helper: read card paths from a column body element
+		const getColumnPaths = (bodyEl: Element): string[] =>
+			Array.from(bodyEl.querySelectorAll(`.${CSS_CLASSES.CARD}`))
 				.map((c) => (c.instanceOf(HTMLElement) ? c.getAttribute(DATA_ATTRIBUTES.ENTRY_PATH) : null))
 				.filter((p): p is string => p !== null);
-			this._prefs.cardOrders[key] = mergeCardOrder(this._prefs.cardOrders[key] ?? [], paths, entryPath);
-		};
 
 		const oldKey = this.cardOrderKey(oldLaneValue, oldColumnValue ?? '');
 		const newKey = this.cardOrderKey(newLaneValue, newColumnValue);
@@ -1440,13 +1599,14 @@ export class KanbanView extends BasesView {
 
 		// Same cell reorder: update prefs and persist
 		if (oldLaneValue === newLaneValue && oldColumnValue === newColumnValue) {
-			if (!this.didSortableIndexChange(evt)) return;
 			if (sortActive) {
-				new Notice(SORTED_CARD_ORDER_NOTICE, 4000);
+				if (this.didSortableIndexChange(evt)) {
+					new Notice(SORTED_CARD_ORDER_NOTICE, 4000);
+				}
 				this.render();
 				return;
 			}
-			saveColumnOrder(newKey, evt.to);
+			this._prefs.cardOrders[newKey] = getColumnPaths(evt.to);
 			this._persistPrefs();
 			return;
 		}
@@ -1455,19 +1615,9 @@ export class KanbanView extends BasesView {
 		if (!sortActive) {
 			if (oldColumnEl?.instanceOf(HTMLElement) && oldColumnValue) {
 				const oldBody = oldColumnEl.querySelector(`.${CSS_CLASSES.COLUMN_BODY}`);
-				if (oldBody) saveColumnOrder(oldKey, oldBody);
+				if (oldBody) this._prefs.cardOrders[oldKey] = getColumnPaths(oldBody);
 			}
-			saveColumnOrder(newKey, evt.to);
-			// The frontmatter write below triggers a re-render before the query
-			// catches up; defer reconciliation of this card until it does. If
-			// a prior drop is still awaiting confirmation, the query may lag
-			// behind its writes too, so the chain of cells it can still report
-			// grows with each drop.
-			if (oldKey !== newKey) {
-				const prior = this._pendingMoves.get(entryPath);
-				const intermediateKeys = prior ? [...new Set([...prior.intermediateKeys, prior.toKey, oldKey])] : [oldKey];
-				this._pendingMoves.set(entryPath, { intermediateKeys, toKey: newKey });
-			}
+			this._prefs.cardOrders[newKey] = getColumnPaths(evt.to);
 			this._persistPrefs();
 		}
 
@@ -1484,7 +1634,8 @@ export class KanbanView extends BasesView {
 
 		try {
 			const columnValueToSet = newColumnValue === UNCATEGORIZED_LABEL ? '' : newColumnValue;
-			const columnPropertyName = parsePropertyId(this._prefsPropertyId).name;
+			const columnPropertyName =
+				this.listMode || !this.groupByPropertyId ? null : parsePropertyId(this.groupByPropertyId).name;
 
 			const swimlanePropertyId = swimlaneActive ? this._prefsSwimlanePropertyId : null;
 			const swimlaneCrossed =
@@ -1493,10 +1644,17 @@ export class KanbanView extends BasesView {
 			const swimlaneValueToSet = swimlaneCrossed && newLaneValue !== UNCATEGORIZED_LABEL ? newLaneValue : '';
 
 			await this.app.fileManager.processFrontMatter(entry.file, (frontmatter: Record<string, unknown>) => {
-				if (columnValueToSet === '') {
-					delete frontmatter[columnPropertyName];
-				} else {
-					frontmatter[columnPropertyName] = columnValueToSet;
+				if (columnPropertyName) {
+					const currentValue = frontmatter[columnPropertyName];
+					if (this.settings.multiValueGrouping && Array.isArray(currentValue) && oldColumnValue) {
+						const nextValue = moveMultiValueFrontmatter(currentValue, oldColumnValue, columnValueToSet);
+						if (nextValue.length === 0) delete frontmatter[columnPropertyName];
+						else frontmatter[columnPropertyName] = nextValue;
+					} else if (columnValueToSet === '') {
+						delete frontmatter[columnPropertyName];
+					} else {
+						frontmatter[columnPropertyName] = columnValueToSet;
+					}
 				}
 				if (swimlanePropertyName) {
 					if (swimlaneValueToSet === '') {
@@ -1508,9 +1666,6 @@ export class KanbanView extends BasesView {
 			});
 		} catch (error) {
 			console.error('Error updating entry property:', error);
-			// The write failed, so the card never moved; drop the pending move
-			// so the render below reconciles the saved order back immediately.
-			this._pendingMoves.delete(entryPath);
 			this.render();
 		}
 	}
@@ -1602,12 +1757,10 @@ export class KanbanView extends BasesView {
 	}
 
 	private getOrderedColumnValues(liveValues: string[]): string[] {
-		const sort = parseAxisSort(this.config?.get('columnSort'));
+		if (!this._prefs.columnOrder.length) return liveValues.sort();
 		// Include all saved columns (even empty ones); append any new live values.
 		const newValues = liveValues.filter((v) => !this._prefs.columnOrder.includes(v));
-		const values = [...this._prefs.columnOrder, ...newValues];
-		if (sort !== 'manual') return sortAxisValues(values, sort);
-		return this._prefs.columnOrder.length ? values : [...liveValues].sort();
+		return [...this._prefs.columnOrder, ...newValues];
 	}
 
 	/**
@@ -1617,106 +1770,55 @@ export class KanbanView extends BasesView {
 	private buildLivePathToKey(
 		groupedByLane: Map<string, Map<string, BasesEntry[]>> | null,
 		groupedEntries: Map<string, BasesEntry[]>,
-	): Map<string, string> {
-		const livePathToKey = new Map<string, string>();
+	): Map<string, Set<string>> {
+		const livePathToKeys = new Map<string, Set<string>>();
+		const addEntry = (entry: BasesEntry, key: string) => {
+			const keys = livePathToKeys.get(entry.file.path) ?? new Set<string>();
+			keys.add(key);
+			livePathToKeys.set(entry.file.path, keys);
+		};
 		if (groupedByLane) {
 			groupedByLane.forEach((columns, laneValue) => {
 				columns.forEach((cellEntries, columnValue) => {
 					const key = this.cardOrderKey(laneValue, columnValue);
-					cellEntries.forEach((entry) => livePathToKey.set(entry.file.path, key));
+					cellEntries.forEach((entry) => addEntry(entry, key));
 				});
 			});
 		} else {
 			groupedEntries.forEach((columnEntries, columnValue) => {
 				const key = this.cardOrderKey(null, columnValue);
-				columnEntries.forEach((entry) => livePathToKey.set(entry.file.path, key));
+				columnEntries.forEach((entry) => addEntry(entry, key));
 			});
 		}
-		return livePathToKey;
+		return livePathToKeys;
 	}
 
 	/**
-	 * True while `path` has a pending cross-cell drop that the query has not
-	 * confirmed yet. The query lags behind the frontmatter writes a drop
-	 * triggers, so the live data briefly reports a just-dropped card under a
-	 * cell it has since left; while it does, the drop wins over the stale
-	 * view. The pending move is consumed — and this returns false for good —
-	 * once the query reports the card in the latest write's destination, in a
-	 * cell no write in the chain produced (an external change), or not at all.
-	 */
-	private _deferredByPendingMove(path: string, liveKey: string | undefined): boolean {
-		const pending = this._pendingMoves.get(path);
-		if (pending === undefined) return false;
-		if (liveKey === undefined || liveKey === pending.toKey) {
-			// The card left the dataset, or the query confirmed the latest
-			// write — the drop's outcome is settled.
-			this._pendingMoves.delete(path);
-			return false;
-		}
-		if (pending.intermediateKeys.includes(liveKey)) {
-			// The query is still catching up with a write in the chain —
-			// trust the drop, not the stale view.
-			return true;
-		}
-		// The query reports a cell no write in the chain produced — an
-		// external change. Settle and let normal reconciliation run.
-		this._pendingMoves.delete(path);
-		return false;
-	}
-
-	/**
-	 * Reconcile card order entries with where the live data says each card is.
+	 * Remove card order entries that no longer describe where a card lives.
 	 *
 	 * A card's cell is derived from its group-by property, which can change
 	 * without any drag: a script rewrites the frontmatter, another device syncs,
 	 * or the user edits the note directly. handleCardDrop only rewrites the two
-	 * cells it sees, so a path relocated by other means would linger in its old
-	 * cell's list indefinitely — and every later drag rewrites the accumulated
-	 * cruft back into the Base. When the live data positively places a path in a
-	 * different cell, its entry is MOVED there (appended at the end) rather than
-	 * just dropped, so the card keeps a recorded slot in its current cell.
+	 * cells it sees, so those paths linger in their old cell's list indefinitely
+	 * and every later drag rewrites the accumulated cruft back into the Base.
 	 *
-	 * Two safety valves keep this honest:
-	 * - A path with a pending cross-cell drop defers to the drop until the
-	 *   query confirms it. The query lags behind the frontmatter writes that
-	 *   drops trigger, so the live data briefly reports a just-dropped card
-	 *   under a cell it has since left — reconciling against that stale view
-	 *   would silently undo the drop. Once the query reports the latest
-	 *   destination (or a cell no drop wrote, or no card at all), the pending
-	 *   move is consumed and normal reconciliation resumes.
-	 * - A path that is merely absent from the dataset is kept, because absence
-	 *   is ambiguous: the card may be hidden by the Base's own filters, or the
-	 *   query may not have caught up yet, and its manual order has to survive
-	 *   both. Entries for deleted files therefore linger, which is harmless —
-	 *   applyCardOrder skips paths it cannot resolve — and is a far better
-	 *   failure mode than silently dropping a live card's slot.
+	 * Pruning is deliberately conservative — a path is only dropped when the live
+	 * data positively places it somewhere else. A path that is merely absent from
+	 * the dataset is kept, because absence is ambiguous: the card may be hidden by
+	 * the Base's own filters, or the query may not have caught up yet, and its
+	 * manual order has to survive both. Entries for deleted files therefore linger,
+	 * which is harmless — applyCardOrder skips paths it cannot resolve — and is a
+	 * far better failure mode than silently dropping a live card's slot.
 	 *
 	 * @returns true if anything changed and prefs need persisting.
 	 */
-	private _pruneCardOrders(livePathToKey: Map<string, string>): boolean {
+	private _pruneCardOrders(livePathToKeys: Map<string, Set<string>>): boolean {
 		let changed = false;
 		for (const [key, paths] of Object.entries(this._prefs.cardOrders)) {
-			const kept: string[] = [];
-			for (const path of paths) {
-				const liveKey = livePathToKey.get(path);
-				if (this._deferredByPendingMove(path, liveKey)) {
-					// The query still reports the pre-drop cell — trust the
-					// drop, not the stale view.
-					kept.push(path);
-					continue;
-				}
-				if (liveKey === undefined || liveKey === key) {
-					kept.push(path);
-					continue;
-				}
-				// The live data positively places this card in another cell —
-				// move its saved slot there instead of dropping it.
-				const target = this._prefs.cardOrders[liveKey] ?? (this._prefs.cardOrders[liveKey] = []);
-				if (!target.includes(path)) {
-					target.push(path);
-					changed = true;
-				}
-			}
+			const kept = paths.filter((path) => {
+				const liveKeys = livePathToKeys.get(path);
+				return liveKeys === undefined || liveKeys.has(key);
+			});
 			if (kept.length !== paths.length) {
 				this._prefs.cardOrders[key] = kept;
 				changed = true;
@@ -1727,18 +1829,16 @@ export class KanbanView extends BasesView {
 
 	private applyCardOrder(entries: BasesEntry[], savedOrder: string[]): BasesEntry[] {
 		const entryMap = new Map(entries.map((e) => [e.file.path, e]));
-		const savedPaths = new Set(savedOrder);
 		const ordered = savedOrder.map((p) => entryMap.get(p)).filter((e): e is BasesEntry => e !== undefined);
-		const unsaved = entries.filter((e) => !savedPaths.has(e.file.path));
+		const unsaved = entries.filter((e) => !savedOrder.includes(e.file.path));
 		return [...ordered, ...unsaved];
 	}
 
 	onClose(): void {
 		this._debouncedRender.cancel();
-		this.columnRemovalModal?.close();
 		this.destroySortables();
-		this.activeColorPicker?.remove();
-		this.activeColorPicker = null;
+		this.closeColorPicker();
+		this.onCloseCallback?.();
 	}
 
 	/**
@@ -1764,7 +1864,7 @@ export class KanbanView extends BasesView {
 	 * and the file simply becomes stale once each base has migrated its own state.
 	 */
 
-	static getViewOptions(this: void): BasesAllOptions[] {
+	static getViewOptions(this: void): ViewOption[] {
 		return [
 			{
 				displayName: 'Group by',
@@ -1774,11 +1874,9 @@ export class KanbanView extends BasesView {
 				placeholder: 'Select property',
 			},
 			{
-				displayName: 'Column sort',
-				type: 'dropdown',
-				key: 'columnSort',
-				default: 'manual',
-				options: { manual: 'Manual', asc: 'Ascending', desc: 'Descending' },
+				displayName: 'Список (без колонок)',
+				type: 'toggle',
+				key: 'listMode',
 			},
 			{
 				displayName: 'Swimlane by',
@@ -1788,17 +1886,10 @@ export class KanbanView extends BasesView {
 				placeholder: 'Optional: horizontal grouping',
 			},
 			{
-				displayName: 'Swimlane sort',
-				type: 'dropdown',
-				key: 'swimlaneSort',
-				default: 'manual',
-				options: { manual: 'Manual', asc: 'Ascending', desc: 'Descending' },
-			},
-			{
 				displayName: 'Add card to column folder',
 				type: 'folder',
 				key: 'quickAddFolder',
-				placeholder: 'Required for + button',
+				placeholder: 'По умолчанию — папка задач',
 			},
 			{
 				displayName: 'Card title property',
@@ -1834,11 +1925,81 @@ export class KanbanView extends BasesView {
 				key: 'wrapPropertyValues',
 			},
 			{
-				displayName: 'Show empty swimlanes',
-				type: 'toggle',
-				key: 'showEmptySwimlanes',
-				default: true,
+				type: 'group',
+				displayName: 'Колонки',
+				items: [
+					{
+						displayName: 'Колонки на всю ширину',
+						type: 'toggle',
+						key: 'fitColumns',
+					},
+					{
+						displayName: 'Ширина колонок',
+						type: 'slider',
+						key: 'columnWidth',
+						default: COLUMN_WIDTH.DEFAULT,
+						min: COLUMN_WIDTH.MIN,
+						max: COLUMN_WIDTH.MAX,
+						step: 10,
+						instant: true,
+						shouldHide: (config) => config.get('fitColumns') === true,
+					},
+					{
+						displayName: 'Показывать все карточки без прокрутки колонок',
+						type: 'toggle',
+						key: 'showAllCards',
+					},
+					{
+						displayName: 'Скрывать названия свойств',
+						type: 'toggle',
+						key: 'hidePropertyLabels',
+					},
+					{
+						displayName: 'Скрывать карточки в колонках',
+						type: 'multitext',
+						key: 'hiddenCardColumns',
+					},
+				],
 			},
 		];
+	}
+}
+
+/** Small prompt for the name of a new swimlane group. */
+class AddLaneModal extends Modal {
+	constructor(
+		app: Modal['app'],
+		private readonly onSubmit: (name: string) => void,
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.setTitle(UI_TEXT.ADD_GROUP_TITLE);
+		const formEl = this.contentEl.createEl('form', { cls: CSS_CLASSES.QUICK_ADD_FORM });
+		const input = formEl.createEl('input', {
+			type: 'text',
+			cls: CSS_CLASSES.QUICK_ADD_INPUT,
+			attr: { placeholder: UI_TEXT.ADD_GROUP_PLACEHOLDER },
+		});
+		const actionsEl = formEl.createDiv({ cls: CSS_CLASSES.QUICK_ADD_ACTIONS });
+		const cancelBtn = actionsEl.createEl('button', { text: 'Отмена', attr: { type: 'button' } });
+		actionsEl.createEl('button', { text: 'Добавить', cls: 'mod-cta', attr: { type: 'submit' } });
+		cancelBtn.addEventListener('click', () => this.close());
+		formEl.addEventListener('submit', (evt) => {
+			evt.preventDefault();
+			const value = input.value.trim();
+			if (!value) {
+				input.focus();
+				return;
+			}
+			this.onSubmit(value);
+			this.close();
+		});
+		window.requestAnimationFrame(() => input.focus());
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
 	}
 }

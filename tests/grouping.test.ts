@@ -1,8 +1,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { normalizePropertyValue, ensureGroupExists } from '../src/utils/grouping.ts';
+import {
+	getPropertyGroupValues,
+	moveMultiValueFrontmatter,
+	normalizePropertyValue,
+	ensureGroupExists,
+} from '../src/utils/grouping.ts';
 import { UNCATEGORIZED_LABEL } from '../src/constants.ts';
-import type { BasesEntry } from 'obsidian';
+import { ListValue, StringValue, type BasesEntry } from 'obsidian';
 import { createMockBasesEntry, createMockTFile } from './helpers.ts';
 
 describe('normalizePropertyValue - Value Objects', () => {
@@ -104,5 +109,40 @@ describe('ensureGroupExists', () => {
 
 		assert.notStrictEqual(group1, group2, 'Groups should be different arrays');
 		assert.strictEqual(grouped.size, 2, 'Map should have two groups');
+	});
+});
+
+describe('multi-value grouping', () => {
+	test('splits a ListValue into separate normalized groups', () => {
+		const value = new ListValue([new StringValue('ср'), new StringValue('вт')]);
+		assert.deepStrictEqual(getPropertyGroupValues(value, true), ['ср', 'вт']);
+	});
+
+	test('keeps the whole list as one group in legacy mode', () => {
+		const value = new ListValue([new StringValue('ср'), new StringValue('вт')]);
+		assert.deepStrictEqual(getPropertyGroupValues(value, false), ['ср, вт']);
+	});
+
+	test('maps an empty list to Uncategorized and removes duplicate groups', () => {
+		assert.deepStrictEqual(getPropertyGroupValues(new ListValue([]), true), [UNCATEGORIZED_LABEL]);
+		assert.deepStrictEqual(getPropertyGroupValues(['вт', 'вт', 'ср'], true), ['вт', 'ср']);
+	});
+
+	test('does not split an ordinary string containing a comma', () => {
+		assert.deepStrictEqual(getPropertyGroupValues(new StringValue('ср, вт'), true), ['ср, вт']);
+	});
+});
+
+describe('moveMultiValueFrontmatter', () => {
+	test('replaces only the source value and preserves the others', () => {
+		assert.deepStrictEqual(moveMultiValueFrontmatter(['ср', 'вт'], 'вт', 'чт'), ['ср', 'чт']);
+	});
+
+	test('removes only the source value when dropped into Uncategorized', () => {
+		assert.deepStrictEqual(moveMultiValueFrontmatter(['ср', 'вт'], 'вт', ''), ['ср']);
+	});
+
+	test('does not duplicate an existing destination value', () => {
+		assert.deepStrictEqual(moveMultiValueFrontmatter(['ср', 'вт', 'чт'], 'вт', 'чт'), ['ср', 'чт']);
 	});
 });

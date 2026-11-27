@@ -4,6 +4,10 @@
 export type BasesPropertyId = string;
 export type ViewOption = any;
 
+export function parseYaml(text: string): unknown {
+	return JSON.parse(text);
+}
+
 export interface TFile {
 	path: string;
 	name: string;
@@ -40,20 +44,6 @@ export interface QueryController {
 	app?: App;
 }
 
-export interface FrontMatterCache {
-	aliases?: string | string[];
-	[key: string]: unknown;
-}
-
-export interface CachedMetadata {
-	frontmatter?: FrontMatterCache;
-}
-
-export interface MetadataCache {
-	getFirstLinkpathDest(linkpath: string, sourcePath: string): TFile | null;
-	getFileCache(file: TFile): CachedMetadata | null;
-}
-
 export interface App {
 	workspace: {
 		openLinkText(path: string, source: string, newLeaf: boolean, openViewState?: { active?: boolean }): void;
@@ -69,7 +59,6 @@ export interface App {
 		processFrontMatter(file: TFile, fn: (frontmatter: any) => void | Promise<void>): Promise<void>;
 		renameFile(file: TFile, newPath: string): Promise<void>;
 	};
-	metadataCache: MetadataCache;
 	vault: {
 		getMarkdownFiles(): TFile[];
 		getFolderByPath(path: string): { path: string; name: string } | null;
@@ -133,6 +122,11 @@ export class Plugin {
 
 	async onload(): Promise<void> {}
 	onunload(): void {}
+	async loadData(): Promise<unknown> {
+		return null;
+	}
+	async saveData(_data: unknown): Promise<void> {}
+	addSettingTab(_tab: PluginSettingTab): void {}
 
 	registerBasesView?(viewType: string, options: any): void {
 		// Mock implementation
@@ -140,6 +134,52 @@ export class Plugin {
 
 	registerHoverLinkSource?(id: string, info: any): void {
 		// Mock implementation
+	}
+}
+
+export class PluginSettingTab {
+	containerEl: HTMLElement;
+	constructor(
+		public app: App,
+		public plugin: Plugin,
+	) {
+		this.containerEl = document.createElement('div');
+	}
+	display(): void {}
+	hide(): void {}
+}
+
+export class ToggleComponent {
+	private value = false;
+	private changeHandler: ((value: boolean) => unknown) | null = null;
+	setValue(value: boolean): this {
+		this.value = value;
+		return this;
+	}
+	getValue(): boolean {
+		return this.value;
+	}
+	onChange(handler: (value: boolean) => unknown): this {
+		this.changeHandler = handler;
+		return this;
+	}
+	async toggle(): Promise<void> {
+		this.value = !this.value;
+		await this.changeHandler?.(this.value);
+	}
+}
+
+export class Setting {
+	constructor(public containerEl: HTMLElement) {}
+	setName(_name: string): this {
+		return this;
+	}
+	setDesc(_desc: string): this {
+		return this;
+	}
+	addToggle(handler: (toggle: ToggleComponent) => unknown): this {
+		handler(new ToggleComponent());
+		return this;
 	}
 }
 
@@ -271,8 +311,9 @@ export class LinkValue extends StringValue {
 }
 
 export class MarkdownRenderer {
-	static async render(_app: unknown, markdown: string, el: HTMLElement): Promise<void> {
-		el.textContent = markdown;
+	static render(_app: App, markdown: string, el: HTMLElement, _sourcePath: string, _component: unknown): Promise<void> {
+		new StringValue(markdown).renderTo(el, new RenderContext());
+		return Promise.resolve();
 	}
 }
 
@@ -296,8 +337,6 @@ export class DateValue extends NotNullValue {
 		return true;
 	}
 }
-
-export class RelativeDateValue extends DateValue {}
 
 // Real class: ListValue extends NotNullValue
 // API surface used: length(), get(index) → Value, toString() → comma-separated string
@@ -433,4 +472,69 @@ export function parsePropertyId(propertyId: BasesPropertyId): { name: string; ty
 		name: propertyId,
 		type: 'note',
 	};
+}
+
+export class MenuItem {
+	title = '';
+	icon = '';
+	section = '';
+	warning = false;
+	handler: ((evt?: unknown) => unknown) | null = null;
+	setTitle(t: string): this {
+		this.title = t;
+		return this;
+	}
+	setIcon(i: string): this {
+		this.icon = i;
+		return this;
+	}
+	setSection(s: string): this {
+		this.section = s;
+		return this;
+	}
+	setWarning(w: boolean): this {
+		this.warning = w;
+		return this;
+	}
+	onClick(cb: (evt?: unknown) => unknown): this {
+		this.handler = cb;
+		return this;
+	}
+}
+
+export class Menu {
+	static lastShown: Menu | null = null;
+	items: MenuItem[] = [];
+	addItem(cb: (item: MenuItem) => unknown): this {
+		const item = new MenuItem();
+		cb(item);
+		this.items.push(item);
+		return this;
+	}
+	addSeparator(): this {
+		return this;
+	}
+	showAtMouseEvent(_evt: unknown): this {
+		Menu.lastShown = this;
+		return this;
+	}
+	showAtPosition(_pos: unknown): this {
+		Menu.lastShown = this;
+		return this;
+	}
+}
+
+export class FuzzySuggestModal<T> extends Modal {
+	static lastOpened: FuzzySuggestModal<unknown> | null = null;
+	setPlaceholder(_p: string): void {}
+	getItems(): T[] {
+		return [];
+	}
+	getItemText(_item: T): string {
+		return '';
+	}
+	onChooseItem(_item: T, _evt?: unknown): void {}
+	open(): void {
+		FuzzySuggestModal.lastOpened = this as FuzzySuggestModal<unknown>;
+	}
 }

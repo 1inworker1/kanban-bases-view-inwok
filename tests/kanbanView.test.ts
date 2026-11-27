@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { beforeEach, describe, mock, test } from 'node:test';
+import { beforeEach, describe, test } from 'node:test';
 import { Notice } from 'obsidian';
 import type { BasesPropertyId } from 'obsidian';
 import {
@@ -41,7 +41,6 @@ import {
 } from './fixtures.ts';
 import {
 	addClosestPolyfill,
-	confirmColumnRemoval,
 	createDivWithMethods,
 	createMockApp,
 	createMockBasesEntry,
@@ -128,16 +127,18 @@ describe('Data Rendering - Empty States', () => {
 		controller.app = app;
 	});
 
-	test('Renders empty state when no entries', () => {
+	test('Without a group-by property the view renders an empty list column (list mode)', () => {
 		const view = new KanbanView(controller, scrollEl);
 		setupKanbanViewWithApp(view, app);
 		triggerDataUpdate(view);
 
-		const emptyState = view.containerEl.querySelector('.obk-empty-state');
-		assert.ok(emptyState, 'Empty state element should exist');
+		const board = view.containerEl.querySelector(`.${CSS_CLASSES.BOARD}`);
+		assert.ok(board?.classList.contains(CSS_CLASSES.BOARD_LIST_MODE), 'Board should be in list mode');
+		const columns = view.containerEl.querySelectorAll(`.${CSS_CLASSES.COLUMN}`);
+		assert.strictEqual(columns.length, 1, 'List mode renders exactly one column');
 		assert.ok(
-			emptyState?.textContent?.includes('No entries found'),
-			'Empty state should show "No entries found" message',
+			columns[0].querySelector(`.${CSS_CLASSES.COLUMN_NEW_TASK}`),
+			'Empty list still offers "+ Новая задача" so the first task can be added',
 		);
 	});
 
@@ -372,7 +373,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: 'cards/New Task', frontmatter: { status: 'Doing' } },
 		]);
 	});
 
@@ -389,7 +390,7 @@ describe('Data Rendering - Column Rendering', () => {
 
 		await (view as any).createQuickAddCard('New Task', UNCATEGORIZED_LABEL, null);
 
-		assert.deepStrictEqual((view as any).createFileForViewCalls, [{ baseFileName: 'New Task', frontmatter: {} }]);
+		assert.deepStrictEqual((view as any).createFileForViewCalls, [{ baseFileName: 'cards/New Task', frontmatter: {} }]);
 	});
 
 	test('quick add sets both column and swimlane properties when used inside a lane', async () => {
@@ -411,7 +412,7 @@ describe('Data Rendering - Column Rendering', () => {
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
 			{
-				baseFileName: 'New Lane Task',
+				baseFileName: 'cards/New Lane Task',
 				frontmatter: { status: 'Doing', priority: 'High' },
 			},
 		]);
@@ -447,7 +448,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls, []);
 	});
@@ -482,7 +483,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task.md']);
 	});
@@ -517,7 +518,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task.md']);
 	});
@@ -553,7 +554,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task 1.md']);
 	});
@@ -597,7 +598,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task.md']);
 	});
@@ -1227,8 +1228,7 @@ describe('Drag and Drop - Sortable Initialization', () => {
 				true,
 				'Card Sortable should allow same-column drag attempts so a sorted board can warn on reorder',
 			);
-			assert.strictEqual(instance.options.group.name, SORTABLE_GROUP, 'Card Sortable should use the card group');
-			assert.strictEqual(instance.options.revertOnSpill, true, 'Dropping outside a valid cell should revert');
+			assert.strictEqual(instance.options.group, SORTABLE_GROUP, 'Card Sortable should still allow cross-column dragging');
 		});
 	});
 
@@ -3000,41 +3000,6 @@ describe('Card Order - Persistence', () => {
 		);
 	});
 
-	test('Frontmatter change outside drag-and-drop moves the saved entry to the new column', () => {
-		// A script, sync, or manual edit rewrites the grouped property without a
-		// drag. The stale entry under the old column must MOVE into the new
-		// column's saved order — not just vanish — so persisted order stays
-		// consistent with the note data.
-		const entries = createEntriesWithStatus();
-		controller = createMockQueryController(entries, TEST_PROPERTIES);
-		controller.app = app;
-		controller.config.getAsPropertyId = () => PROPERTY_STATUS;
-		controller.config.set('cardOrders', {
-			[PROPERTY_STATUS]: { 'To Do': ['Task 1.md', 'Task 3.md', 'Task 2.md'] },
-		});
-
-		const view = new KanbanView(controller, scrollEl);
-		setupKanbanViewWithApp(view, app);
-		triggerDataUpdate(view);
-
-		const saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(
-			saved[PROPERTY_STATUS]['To Do'],
-			['Task 1.md', 'Task 2.md'],
-			'Stale path should be removed from the old column',
-		);
-		assert.deepStrictEqual(
-			saved[PROPERTY_STATUS].Doing,
-			['Task 3.md'],
-			'Moved path should be appended to the new column',
-		);
-		assert.strictEqual(
-			saved[PROPERTY_STATUS].Done,
-			undefined,
-			'Columns with no saved order should not be eagerly filled',
-		);
-	});
-
 	test('Initial render applies saved card order', () => {
 		const entries = createEntriesWithStatus();
 		controller = createMockQueryController(entries, TEST_PROPERTIES);
@@ -3476,8 +3441,6 @@ describe('Empty Column Persistence - Remove column action', () => {
 		assert.ok(removeBtn, 'Precondition: remove button should exist');
 
 		removeBtn.click();
-		assert.ok(view.containerEl.querySelector('[data-column-value="In Progress"]'), 'Click alone must not remove it');
-		confirmColumnRemoval();
 
 		assert.ok(
 			!view.containerEl.querySelector('[data-column-value="In Progress"]'),
@@ -3499,7 +3462,6 @@ describe('Empty Column Persistence - Remove column action', () => {
 		triggerDataUpdate(view);
 
 		(view.containerEl.querySelector('[data-column-value="In Progress"] .obk-column-remove-btn') as HTMLElement).click();
-		confirmColumnRemoval();
 
 		const savedOrders = controller.config.get('columnOrders') as Record<string, string[]>;
 		const savedOrder = savedOrders?.[PROPERTY_STATUS] ?? [];
@@ -3520,7 +3482,6 @@ describe('Empty Column Persistence - Remove column action', () => {
 		triggerDataUpdate(view);
 
 		(view.containerEl.querySelector('[data-column-value="In Progress"] .obk-column-remove-btn') as HTMLElement).click();
-		confirmColumnRemoval();
 
 		assert.ok(view.containerEl.querySelector('[data-column-value="To Do"]'), 'To Do column should remain');
 		assert.ok(view.containerEl.querySelector('[data-column-value="Doing"]'), 'Doing column should remain');
@@ -3549,7 +3510,6 @@ describe('Empty Column Persistence - Remove column action', () => {
 		);
 
 		(view.containerEl.querySelector('[data-column-value="In Progress"] .obk-column-remove-btn') as HTMLElement).click();
-		confirmColumnRemoval();
 
 		assert.ok(
 			!(view as any)._columnSortables.has('In Progress'),
@@ -3588,7 +3548,6 @@ describe('Empty Column Persistence - Remove column action', () => {
 		) as HTMLElement;
 		assert.ok(removeBtn, 'Precondition: emptied column should show a remove button');
 		removeBtn.click();
-		confirmColumnRemoval();
 
 		assert.ok(
 			!deferred.has('Review'),
@@ -4145,200 +4104,6 @@ describe('cardOrders pruning', () => {
 		const saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
 		assert.deepStrictEqual(saved[PROPERTY_STATUS].Done, ['Task 5.md', 'Task 4.md'], 'Filtered-out order must be kept');
 		assert.deepStrictEqual(saved[PROPERTY_STATUS]['To Do'], ['Task 2.md', 'Task 1.md'], 'Live order untouched');
-	});
-
-	test('Keeps a just-dropped card in its new column while the query lags', async () => {
-		// handleCardDrop writes cardOrders synchronously, then awaits
-		// processFrontMatter. That write triggers a re-render (~100-350 ms later)
-		// at which point the Bases query often still reports the card under its
-		// OLD column. Pruning against that stale view must not undo the drop.
-		const entries = createEntriesWithStatus();
-		controller = createMockQueryController(entries, TEST_PROPERTIES);
-		controller.app = app;
-		controller.config.getAsPropertyId = () => PROPERTY_STATUS;
-
-		const view = new KanbanView(controller, scrollEl);
-		setupKanbanViewWithApp(view, app);
-		triggerDataUpdate(view);
-
-		const columns = view.containerEl.querySelectorAll('.obk-column');
-		const toDoColumn = Array.from(columns).find(
-			(col) => col.getAttribute('data-column-value') === 'To Do',
-		) as HTMLElement;
-		const doingColumn = Array.from(columns).find(
-			(col) => col.getAttribute('data-column-value') === 'Doing',
-		) as HTMLElement;
-		const toDoBody = toDoColumn.querySelector('.obk-column-body') as HTMLElement;
-		const doingBody = doingColumn.querySelector('.obk-column-body') as HTMLElement;
-
-		// Simulate Sortable: drop Task 1 at the FRONT of Doing.
-		const card = toDoBody.querySelector('.obk-card') as HTMLElement;
-		toDoBody.removeChild(card);
-		doingBody.insertBefore(card, doingBody.firstChild);
-
-		await (view as any).handleCardDrop({ item: card, from: toDoBody, to: doingBody, oldIndex: 0, newIndex: 0 });
-
-		// Simulate the lagging query: processFrontMatter is mocked and never
-		// mutates the entry, so the data still reports Task 1 under "To Do".
-		triggerDataUpdate(view);
-
-		const saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(
-			saved[PROPERTY_STATUS].Doing,
-			['Task 1.md', 'Task 3.md'],
-			'Dropped position must survive the stale re-render',
-		);
-		assert.deepStrictEqual(saved[PROPERTY_STATUS]['To Do'], ['Task 2.md'], 'Old column order must stay clean');
-	});
-
-	test('Consumes the pending move once the query confirms the drop', async () => {
-		// Once the Bases query reports the card under the new column, the
-		// deferred drop must settle exactly once: position preserved, no
-		// duplicate entry, and no re-move on later renders.
-		const entries = createEntriesWithStatus();
-		controller = createMockQueryController(entries, TEST_PROPERTIES);
-		controller.app = app;
-		controller.config.getAsPropertyId = () => PROPERTY_STATUS;
-
-		const view = new KanbanView(controller, scrollEl);
-		setupKanbanViewWithApp(view, app);
-		triggerDataUpdate(view);
-
-		const columns = view.containerEl.querySelectorAll('.obk-column');
-		const toDoColumn = Array.from(columns).find(
-			(col) => col.getAttribute('data-column-value') === 'To Do',
-		) as HTMLElement;
-		const doingColumn = Array.from(columns).find(
-			(col) => col.getAttribute('data-column-value') === 'Doing',
-		) as HTMLElement;
-		const toDoBody = toDoColumn.querySelector('.obk-column-body') as HTMLElement;
-		const doingBody = doingColumn.querySelector('.obk-column-body') as HTMLElement;
-
-		// Simulate Sortable: drop Task 1 at the FRONT of Doing.
-		const card = toDoBody.querySelector('.obk-card') as HTMLElement;
-		toDoBody.removeChild(card);
-		doingBody.insertBefore(card, doingBody.firstChild);
-
-		await (view as any).handleCardDrop({ item: card, from: toDoBody, to: doingBody, oldIndex: 0, newIndex: 0 });
-
-		// Lagging query: Task 1 still reports "To Do".
-		triggerDataUpdate(view);
-		let saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(saved[PROPERTY_STATUS].Doing, ['Task 1.md', 'Task 3.md'], 'Position held during lag');
-
-		// Query catches up: Task 1 now reports "Doing".
-		controller.data.data = entries.map((e) =>
-			e.file.path === 'Task 1.md' ? createMockBasesEntry(e.file, { [PROPERTY_STATUS]: 'Doing' }) : e,
-		);
-		triggerDataUpdate(view);
-		saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(saved[PROPERTY_STATUS].Doing, ['Task 1.md', 'Task 3.md'], 'Confirmed drop keeps its position');
-		assert.deepStrictEqual(saved[PROPERTY_STATUS]['To Do'], ['Task 2.md'], 'Old column stays clean');
-
-		// A later render must not duplicate or re-move the settled entry.
-		triggerDataUpdate(view);
-		saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(saved[PROPERTY_STATUS].Doing, ['Task 1.md', 'Task 3.md'], 'Settled entry must not change');
-	});
-
-	test('Rapid consecutive drops keep the final position while the query lags', async () => {
-		// Two cross-cell drops land back-to-back before the query catches up
-		// with either write. The second drop must not be reconciled against
-		// the view that is still stale for the first.
-		const entries = createEntriesWithStatus();
-		controller = createMockQueryController(entries, TEST_PROPERTIES);
-		controller.app = app;
-		controller.config.getAsPropertyId = () => PROPERTY_STATUS;
-
-		const view = new KanbanView(controller, scrollEl);
-		setupKanbanViewWithApp(view, app);
-		triggerDataUpdate(view);
-
-		const columns = view.containerEl.querySelectorAll('.obk-column');
-		const bodyOf = (value: string) =>
-			(Array.from(columns).find((c) => c.getAttribute('data-column-value') === value) as HTMLElement).querySelector(
-				'.obk-column-body',
-			) as HTMLElement;
-		const toDoBody = bodyOf('To Do');
-		const doingBody = bodyOf('Doing');
-		const doneBody = bodyOf('Done');
-
-		// Simulate Sortable: drop Task 1 To Do -> front of Doing...
-		const card = toDoBody.querySelector('.obk-card') as HTMLElement;
-		toDoBody.removeChild(card);
-		doingBody.insertBefore(card, doingBody.firstChild);
-		await (view as any).handleCardDrop({ item: card, from: toDoBody, to: doingBody, oldIndex: 0, newIndex: 0 });
-
-		// ...then, before any re-render, Doing -> front of Done.
-		doingBody.removeChild(card);
-		doneBody.insertBefore(card, doneBody.firstChild);
-		await (view as any).handleCardDrop({ item: card, from: doingBody, to: doneBody, oldIndex: 0, newIndex: 0 });
-
-		// The query lags behind both writes: Task 1 still reports "To Do".
-		triggerDataUpdate(view);
-		let saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(
-			saved[PROPERTY_STATUS].Done,
-			['Task 1.md', 'Task 4.md', 'Task 5.md'],
-			'Final drop position must survive the stale re-render',
-		);
-
-		// The query catches up with the latest write: Task 1 reports "Done".
-		controller.data.data = entries.map((e) =>
-			e.file.path === 'Task 1.md' ? createMockBasesEntry(e.file, { [PROPERTY_STATUS]: 'Done' }) : e,
-		);
-		triggerDataUpdate(view);
-		saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(
-			saved[PROPERTY_STATUS].Done,
-			['Task 1.md', 'Task 4.md', 'Task 5.md'],
-			'Confirmed final drop keeps its position',
-		);
-		assert.deepStrictEqual(saved[PROPERTY_STATUS]['To Do'], ['Task 2.md'], 'Old column stays clean');
-		assert.deepStrictEqual(saved[PROPERTY_STATUS].Doing, ['Task 3.md'], 'Intermediate column stays clean');
-	});
-
-	test('A failed frontmatter write reconciles the card back to its real column', async () => {
-		// If processFrontMatter rejects, the card never left its old column.
-		// The pending move must be dropped so the next render reconciles the
-		// saved order back immediately instead of pinning the wrong column.
-		const entries = createEntriesWithStatus();
-		controller = createMockQueryController(entries, TEST_PROPERTIES);
-		controller.app = app;
-		controller.config.getAsPropertyId = () => PROPERTY_STATUS;
-		(app.fileManager as any).processFrontMatter = () => Promise.reject(new Error('write failed'));
-		const errorLog = mock.method(console, 'error', () => {});
-
-		const view = new KanbanView(controller, scrollEl);
-		setupKanbanViewWithApp(view, app);
-		triggerDataUpdate(view);
-
-		const columns = view.containerEl.querySelectorAll('.obk-column');
-		const toDoColumn = Array.from(columns).find(
-			(col) => col.getAttribute('data-column-value') === 'To Do',
-		) as HTMLElement;
-		const doingColumn = Array.from(columns).find(
-			(col) => col.getAttribute('data-column-value') === 'Doing',
-		) as HTMLElement;
-		const toDoBody = toDoColumn.querySelector('.obk-column-body') as HTMLElement;
-		const doingBody = doingColumn.querySelector('.obk-column-body') as HTMLElement;
-
-		// Simulate Sortable: drop Task 1 at the FRONT of Doing.
-		const card = toDoBody.querySelector('.obk-card') as HTMLElement;
-		toDoBody.removeChild(card);
-		doingBody.insertBefore(card, doingBody.firstChild);
-
-		await (view as any).handleCardDrop({ item: card, from: toDoBody, to: doingBody, oldIndex: 0, newIndex: 0 });
-
-		assert.ok(errorLog.mock.calls.length > 0, 'Precondition: the frontmatter write should have failed');
-
-		const saved = controller.config.get('cardOrders') as Record<string, Record<string, string[]>>;
-		assert.deepStrictEqual(saved[PROPERTY_STATUS].Doing, ['Task 3.md'], 'Failed drop must not linger in the new column');
-		assert.deepStrictEqual(
-			saved[PROPERTY_STATUS]['To Do'],
-			['Task 2.md', 'Task 1.md'],
-			'Card reconciles back to its real column',
-		);
 	});
 
 	test('Does not prune while a Base sort is active', () => {

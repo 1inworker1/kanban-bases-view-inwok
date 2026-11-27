@@ -5,6 +5,28 @@
 /** Label used for entries without a property value */
 export const UNCATEGORIZED_LABEL = 'Uncategorized';
 
+/**
+ * Virtual column value used in list mode (no column grouping): every entry
+ * lands in this single column. Also the prefs storage key for list mode.
+ */
+export const LIST_COLUMN_VALUE = '__list__';
+
+/** UI strings (Russian) */
+export const UI_TEXT = {
+	NEW_TASK: 'Новая задача',
+	NEW_TASK_PLACEHOLDER: 'Название задачи…',
+	ADD_GROUP: 'Добавить группу',
+	ADD_GROUP_TITLE: 'Новая группа',
+	ADD_GROUP_PLACEHOLDER: 'Название группы',
+	LIST_TITLE: 'Список',
+	REMOVE_LANE: 'Убрать пустую группу',
+	RENAME: 'Переименовать',
+	CARD_MENU: 'Удалить, переместить, дублировать…',
+	HIDE_CARDS: 'Скрыть карточки в этой колонке',
+	SHOW_CARDS: 'Показать карточки в этой колонке',
+	emptyValueLabel: (propertyName: string) => `Без «${propertyName}»`,
+} as const;
+
 /** Source id registered with Obsidian's Page Preview core plugin */
 export const HOVER_LINK_SOURCE_ID = 'kanban-bases-view';
 
@@ -46,8 +68,6 @@ export const SWIMLANE_KEY_SEPARATOR = '\u001F';
 
 /** CSS class names */
 export const CSS_CLASSES = {
-	COLUMN_COLLAPSED: 'obk-column--collapsed',
-	COLUMN_TOGGLE: 'obk-column-toggle',
 	// Container
 	VIEW_CONTAINER: 'obk-view-container',
 	VIEW_CONTAINER_WITH_SWIMLANES: 'obk-view-container--with-swimlanes',
@@ -65,6 +85,9 @@ export const CSS_CLASSES = {
 	SWIMLANE_DRAG_HANDLE: 'obk-swimlane-drag-handle',
 	SWIMLANE_DRAGGING: 'obk-swimlane-dragging',
 	SWIMLANE_GHOST: 'obk-swimlane-ghost',
+	SWIMLANE_REMOVE_BTN: 'obk-swimlane-remove-btn',
+	ADD_LANE_BTN: 'obk-add-lane-btn',
+	BOARD_LIST_MODE: 'obk-board--list',
 
 	// Property selector (for future or framework-driven UI)
 	PROPERTY_SELECTOR: 'obk-property-selector',
@@ -74,8 +97,6 @@ export const CSS_CLASSES = {
 	// Column
 	COLUMN: 'obk-column',
 	COLUMN_HEADER: 'obk-column-header',
-	COLUMN_HEADING: 'obk-column-heading',
-	COLUMN_CONTROL: 'obk-column-control',
 	COLUMN_TITLE: 'obk-column-title',
 	COLUMN_COUNT: 'obk-column-count',
 	COLUMN_BODY: 'obk-column-body',
@@ -83,9 +104,19 @@ export const CSS_CLASSES = {
 	COLUMN_DRAGGING: 'obk-column-dragging',
 	COLUMN_GHOST: 'obk-column-ghost',
 	COLUMN_ADD_BTN: 'obk-column-add-btn',
+	COLUMN_NEW_TASK: 'obk-column-new-task',
+	COLUMN_NEW_TASK_INPUT: 'obk-column-new-task-input',
+	COLUMN_COLORED: 'obk-column--colored',
+	COLUMN_CARDS_HIDDEN: 'obk-column--cards-hidden',
+	COLUMN_HIDE_BTN: 'obk-column-hide-btn',
+	VIEW_CONTAINER_FIT: 'obk-view-container--fit',
+	VIEW_CONTAINER_SHOW_ALL_CARDS: 'obk-view-container--show-all-cards',
+	VIEW_CONTAINER_HIDE_PROPERTY_LABELS: 'obk-view-container--hide-property-labels',
 
 	// Card
 	CARD: 'obk-card',
+	CARD_TITLE_ROW: 'obk-card-title-row',
+	CARD_CONTENT_ICON: 'obk-card-content-icon',
 	CARD_TITLE: 'obk-card-title',
 	CARD_PREVIEW: 'obk-card-preview',
 	CARD_COVER: 'obk-card-cover',
@@ -96,6 +127,9 @@ export const CSS_CLASSES = {
 	CARD_DRAGGING: 'obk-card-dragging',
 	CARD_GHOST: 'obk-card-ghost',
 	CARD_CHOSEN: 'obk-card-chosen',
+	CARD_ACTIONS: 'obk-card-actions',
+	CARD_ACTION_BTN: 'obk-card-action-btn',
+	CARD_RENAME_INPUT: 'obk-card-rename-input',
 	CARD_PROPERTY: 'obk-card-property',
 	CARD_PROPERTY_WRAP: 'obk-card-property-wrap',
 	CARD_PROPERTY_LABEL: 'obk-card-property-label',
@@ -109,9 +143,6 @@ export const CSS_CLASSES = {
 
 	// Column remove button (shown only when column is empty)
 	COLUMN_REMOVE_BTN: 'obk-column-remove-btn',
-	COLUMN_REMOVE_DIALOG: 'obk-column-remove-dialog',
-	COLUMN_REMOVE_CONFIRM: 'obk-column-remove-confirm',
-	COLUMN_REMOVE_CANCEL: 'obk-column-remove-cancel',
 
 	// Quick add modal
 	QUICK_ADD_FORM: 'obk-quick-add-form',
@@ -124,6 +155,14 @@ export const CSS_CLASSES = {
 	COLUMN_COLOR_SWATCH: 'obk-column-color-swatch',
 	COLUMN_COLOR_SWATCH_ACTIVE: 'obk-column-color-swatch--active',
 	COLUMN_COLOR_NONE: 'obk-column-color-none',
+} as const;
+
+/** Column width limits (px) for the "Ширина колонок" slider */
+export const COLUMN_WIDTH = {
+	DEFAULT: 280,
+	DEFAULT_LIST: 560,
+	MIN: 180,
+	MAX: 700,
 } as const;
 
 /** Sortable.js configuration constants */

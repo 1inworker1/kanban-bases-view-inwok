@@ -1,7 +1,9 @@
 import type { App, BasesPropertyId, EventRef, TFile } from 'obsidian';
 import { Notice, normalizePath, parsePropertyId, setIcon } from 'obsidian';
 import { QuickAddModal } from '../quickAddModal.ts';
-import { CSS_CLASSES, UNCATEGORIZED_LABEL } from '../constants.ts';
+import { CSS_CLASSES, LIST_COLUMN_VALUE, UNCATEGORIZED_LABEL } from '../constants.ts';
+import { detachedDiv } from '../utils/dom.ts';
+import { getFrontmatterFromFilters } from '../utils/filterFrontmatter.ts';
 
 export interface QuickAddCtx {
 	app: App;
@@ -9,10 +11,11 @@ export interface QuickAddCtx {
 	prefsPropertyId: BasesPropertyId | null;
 	prefsSwimlanePropertyId: BasesPropertyId | null;
 	quickAddFolder: string | null;
+	getViewFilters: () => Promise<unknown>;
 }
 
 export interface QuickAddCallbacks {
-	createFileForView: (baseFileName: string, setFrontmatter: (fm: Record<string, unknown>) => void) => Promise<void>;
+	createFileForView: (path: string, setFrontmatter: (fm: Record<string, unknown>) => void) => Promise<void>;
 }
 
 const CREATED_CARD_TIMEOUT_MS = 2000;
@@ -156,8 +159,10 @@ export async function createQuickAddCard(
 		return;
 	}
 
-	const columnPropertyName = getWritableFrontmatterPropertyName(ctx.prefsPropertyId);
-	if (!columnPropertyName) {
+	// List mode has no column property, but its filters can require note properties.
+	const isListColumn = columnValue === LIST_COLUMN_VALUE;
+	const columnPropertyName = isListColumn ? null : getWritableFrontmatterPropertyName(ctx.prefsPropertyId);
+	if (!isListColumn && !columnPropertyName) {
 		new Notice('Quick add needs a writable note property for columns.');
 		return;
 	}
@@ -168,23 +173,26 @@ export async function createQuickAddCard(
 		return;
 	}
 
+	// Without a folder the note goes wherever Obsidian's "Default location for
+	// new notes" puts it; callers normally resolve a fallback folder first.
 	const targetFolder = ctx.quickAddFolder;
-	if (!targetFolder) {
-		new Notice('Quick add requires a folder to be configured.');
-		return;
-	}
-	if (!ctx.app?.vault.getFolderByPath(targetFolder)) {
+	if (targetFolder && !ctx.app?.vault.getFolderByPath(targetFolder)) {
 		new Notice(`Quick add folder not found: ${targetFolder}`);
 		return;
 	}
+	const fileNameToCreate = targetFolder ? normalizePath(`${targetFolder}/${baseFileName}`) : baseFileName;
+	const listFrontmatter = isListColumn ? getFrontmatterFromFilters(await ctx.getViewFilters()) : {};
 	const createdFilePaths = new Set(ctx.app.vault.getMarkdownFiles().map((file) => file.path));
-	const createdFilePromise = waitForCreatedMarkdownFile(ctx.app, createdFilePaths, baseFileName);
+	const createdFilePromise = waitForCreatedMarkdownFile(ctx.app, createdFilePaths, fileNameToCreate);
 
 	const setFrontmatter = (frontmatter: Record<string, unknown>): void => {
-		if (columnValue === UNCATEGORIZED_LABEL) {
-			delete frontmatter[columnPropertyName];
-		} else {
-			frontmatter[columnPropertyName] = columnValue;
+		if (isListColumn) Object.assign(frontmatter, listFrontmatter);
+		if (columnPropertyName) {
+			if (columnValue === UNCATEGORIZED_LABEL) {
+				delete frontmatter[columnPropertyName];
+			} else {
+				frontmatter[columnPropertyName] = columnValue;
+			}
 		}
 
 		if (!swimlaneValue || !swimlanePropertyName) return;
@@ -196,11 +204,11 @@ export async function createQuickAddCard(
 	};
 
 	try {
-		// Bases resolves the parent folder itself. A path here can create a nested
-		// folder tree; pass only the name and verify placement below instead.
-		await cb.createFileForView(baseFileName, setFrontmatter);
+		await cb.createFileForView(fileNameToCreate, setFrontmatter);
 		closeNativeNewItemPopover(ctx.doc);
-		await ensureCreatedCardInFolder(ctx.app, createdFilePaths, createdFilePromise, baseFileName, targetFolder);
+		if (targetFolder) {
+			await ensureCreatedCardInFolder(ctx.app, createdFilePaths, createdFilePromise, baseFileName, targetFolder);
+		}
 	} catch (error) {
 		console.error('Error creating kanban card:', error);
 		new Notice('Could not create card.');
@@ -213,7 +221,8 @@ export function createAddButton(
 	ctx: QuickAddCtx,
 	cb: QuickAddCallbacks,
 ): HTMLElement {
-	const btn = createDiv({ cls: [CSS_CLASSES.COLUMN_ADD_BTN, CSS_CLASSES.COLUMN_CONTROL] });
+	const btn = detachedDiv(ctx.doc);
+	btn.className = CSS_CLASSES.COLUMN_ADD_BTN;
 	btn.setAttribute(
 		'aria-label',
 		swimlaneValue ? `Add card to column: ${columnValue} in lane: ${swimlaneValue}` : `Add card to column: ${columnValue}`,

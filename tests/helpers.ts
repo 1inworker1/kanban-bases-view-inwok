@@ -2,7 +2,7 @@ import { mock } from 'node:test';
 import { JSDOM } from 'jsdom';
 import type { App, BasesEntry, BasesPropertyId, QueryController, TFile } from 'obsidian';
 import type Sortable from 'sortablejs';
-import { CSS_CLASSES, DEBOUNCE_DELAY } from '../src/constants.ts';
+import { DEBOUNCE_DELAY } from '../src/constants.ts';
 import { BooleanValue, NumberValue, StringValue } from './mocks/obsidian.ts';
 
 // Setup jsdom environment
@@ -24,68 +24,58 @@ const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', {
 (global as any).requestAnimationFrame = dom.window.requestAnimationFrame.bind(dom.window);
 (global as any).cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window);
 
-// Extend Node prototype with Obsidian's element creators
-interface ElementOptions {
-	cls?: string | string[];
-	text?: string;
-	attr?: Record<string, string>;
-}
+// Extend HTMLElement prototype with Obsidian-like methods
+const HTMLElementProto = dom.window.HTMLElement.prototype as any;
 
-function buildElement(tag: string, options?: ElementOptions): HTMLElement {
-	const el = document.createElement(tag);
-	if (options?.cls) {
-		el.className = Array.isArray(options.cls) ? options.cls.join(' ') : options.cls;
-	}
-	if (options?.text) {
-		el.textContent = options.text;
-	}
-	if (options?.attr) {
-		for (const [k, v] of Object.entries(options.attr)) {
-			el.setAttribute(k, v);
+if (!HTMLElementProto.createDiv) {
+	HTMLElementProto.createDiv = function (options?: { cls?: string; text?: string }): HTMLElement {
+		const child = document.createElement('div');
+		if (options?.cls) {
+			child.className = options.cls;
 		}
-	}
-	return el;
+		if (options?.text) {
+			child.textContent = options.text;
+		}
+		this.appendChild(child);
+		return child;
+	};
 }
 
-const NodeProto = dom.window.Node.prototype as any;
+if (!HTMLElementProto.createSpan) {
+	HTMLElementProto.createSpan = function (options?: { text?: string; cls?: string }): HTMLElement {
+		const span = document.createElement('span');
+		if (options?.text) {
+			span.textContent = options.text;
+		}
+		if (options?.cls) {
+			span.className = options.cls;
+		}
+		this.appendChild(span);
+		return span;
+	};
+}
 
-if (!NodeProto.createEl) {
-	NodeProto.createEl = function (tag: string, options?: ElementOptions): HTMLElement {
-		const el = buildElement(tag, options);
+if (!HTMLElementProto.createEl) {
+	HTMLElementProto.createEl = function (
+		tag: string,
+		options?: { cls?: string; text?: string; attr?: Record<string, string> },
+	): HTMLElement {
+		const el = document.createElement(tag);
+		if (options?.cls) {
+			el.className = options.cls;
+		}
+		if (options?.text) {
+			el.textContent = options.text;
+		}
+		if (options?.attr) {
+			for (const [k, v] of Object.entries(options.attr)) {
+				el.setAttribute(k, v);
+			}
+		}
 		this.appendChild(el);
 		return el;
 	};
 }
-
-if (!NodeProto.createDiv) {
-	NodeProto.createDiv = function (options?: ElementOptions): HTMLElement {
-		return this.createEl('div', options);
-	};
-}
-
-if (!NodeProto.createSpan) {
-	NodeProto.createSpan = function (options?: ElementOptions): HTMLElement {
-		return this.createEl('span', options);
-	};
-}
-
-if (!NodeProto.instanceOf) {
-	NodeProto.instanceOf = function (type: any): boolean {
-		return this instanceof type;
-	};
-}
-
-// Obsidian's window-level creators
-const windowCreators = {
-	createEl: (tag: string, options?: ElementOptions): HTMLElement => buildElement(tag, options),
-	createDiv: (options?: ElementOptions): HTMLElement => buildElement('div', options),
-	createSpan: (options?: ElementOptions): HTMLElement => buildElement('span', options),
-};
-Object.assign(dom.window, windowCreators);
-Object.assign(global, windowCreators);
-
-// Extend HTMLElement prototype with Obsidian-like methods
-const HTMLElementProto = dom.window.HTMLElement.prototype as any;
 
 // Obsidian adds a delegated event helper: element.on(event, selector, callback)
 if (!HTMLElementProto.on) {
@@ -122,6 +112,24 @@ if (!Object.getOwnPropertyDescriptor(HTMLElementProto, 'doc')) {
 			return this.ownerDocument;
 		},
 	});
+}
+
+const NodeProto = dom.window.Node.prototype as any;
+
+if (!NodeProto.instanceOf) {
+	NodeProto.instanceOf = function (type: any): boolean {
+		return this instanceof type;
+	};
+}
+
+const DocumentProto = dom.window.Document.prototype as any;
+
+// Obsidian defines createDiv/createSpan/createEl on Node, so they also exist on
+// Document — and there they APPEND to the document, which already has a root
+// element, so the call throws. Mirror that instead of stubbing a detached
+// factory, so `doc.createDiv()` bugs (blank board in the real app) fail tests.
+for (const name of ['createDiv', 'createSpan', 'createEl']) {
+	if (!DocumentProto[name]) DocumentProto[name] = HTMLElementProto[name];
 }
 
 const EventProto = dom.window.Event.prototype as any;
@@ -229,10 +237,7 @@ export function createMockFn(): MockFn {
 }
 
 // Mock App
-export function createMockApp(
-	imageFiles: Record<string, { path: string }> = {},
-	noteAliases: Record<string, string[]> = {},
-): App & {
+export function createMockApp(imageFiles: Record<string, { path: string }> = {}): App & {
 	workspace: {
 		openLinkText: MockFn;
 		trigger: MockFn;
@@ -285,23 +290,14 @@ export function createMockApp(
 			renameFile,
 		} as any,
 		metadataCache: {
-			getFirstLinkpathDest: (linkpath: string, _sourcePath: string) => {
-				if (imageFiles[linkpath]) return imageFiles[linkpath];
-				if (noteAliases[linkpath]) return { path: `${linkpath}.md` };
-				return null;
-			},
-			getFileCache: (file: { path: string }) => {
-				const linkpath = file.path.replace(/\.md$/, '');
-				const aliases = noteAliases[linkpath];
-				if (aliases) return { frontmatter: { aliases } };
-				return null;
-			},
+			getFirstLinkpathDest: (linkpath: string, _sourcePath: string) => imageFiles[linkpath] ?? null,
 		} as any,
 		vault: {
 			getMarkdownFiles: () => markdownFiles,
 			getFolderByPath: (path: string) => ({ path, name: path.split('/').pop() ?? path }),
 			getAbstractFileByPath: (path: string) => markdownFiles.find((file) => file.path === path) ?? null,
 			getResourcePath: (file: { path: string }) => `app://fake/${file.path}`,
+			cachedRead: () => Promise.resolve(''),
 		} as any,
 		renderContext: { hoverPopover: null } as any,
 	} as any;
@@ -430,10 +426,4 @@ export function triggerDataUpdate(view: any): void {
 	view.onDataUpdated();
 	mock.timers.tick(DEBOUNCE_DELAY);
 	mock.timers.reset();
-}
-
-export function confirmColumnRemoval(): void {
-	const button = document.querySelector<HTMLButtonElement>(`.${CSS_CLASSES.COLUMN_REMOVE_CONFIRM}`);
-	if (!button) throw new Error('Expected column removal confirmation');
-	button.click();
 }
