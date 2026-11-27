@@ -1,5 +1,17 @@
 import type { BasesEntry, BasesPropertyId, HoverPopover, QueryController, ViewOption } from 'obsidian';
-import { BasesView, Keymap, Modal, Notice, normalizePath, parsePropertyId, parseYaml, setIcon } from 'obsidian';
+import {
+	BooleanValue,
+	NumberValue,
+	ListValue,
+	BasesView,
+	Keymap,
+	Modal,
+	Notice,
+	normalizePath,
+	parsePropertyId,
+	parseYaml,
+	setIcon,
+} from 'obsidian';
 import {
 	createCard as createCardEl,
 	computeCardFingerprint,
@@ -158,7 +170,7 @@ export class KanbanView extends BasesView {
 	private _lastImageAspectRatio: number | undefined = undefined;
 	private _lastSwimlanePropertyId: BasesPropertyId | null | undefined = undefined;
 	private _lastQuickAddFolder: string | null | undefined = undefined;
-	private _cardFingerprints: Map<string, string> = new Map();
+	private _cardFingerprints = new WeakMap<HTMLElement, string>();
 	// Column values empty across the whole board (every swimlane). Recomputed each
 	// render() and read via _buildColumnCtx so components can show a remove button
 	// without the board-wide map being threaded through every render function.
@@ -609,7 +621,6 @@ export class KanbanView extends BasesView {
 		this.containerEl.empty();
 		this.destroySortables();
 		this._entryMap.clear();
-		this._cardFingerprints.clear();
 	}
 
 	private fullRebuild(
@@ -1611,16 +1622,6 @@ export class KanbanView extends BasesView {
 			return;
 		}
 
-		// Cross-cell drop: capture DOM order for both source and destination
-		if (!sortActive) {
-			if (oldColumnEl?.instanceOf(HTMLElement) && oldColumnValue) {
-				const oldBody = oldColumnEl.querySelector(`.${CSS_CLASSES.COLUMN_BODY}`);
-				if (oldBody) this._prefs.cardOrders[oldKey] = getColumnPaths(oldBody);
-			}
-			this._prefs.cardOrders[newKey] = getColumnPaths(evt.to);
-			this._persistPrefs();
-		}
-
 		const entry = this._entryMap.get(entryPath);
 		if (!entry) {
 			console.warn('Entry not found for path:', entryPath);
@@ -1632,17 +1633,33 @@ export class KanbanView extends BasesView {
 			return;
 		}
 
+		const columnAxis = !this.listMode && oldColumnValue !== newColumnValue ? this.groupByPropertyId : null;
+		const laneAxis = oldLaneValue !== newLaneValue ? this._prefsSwimlanePropertyId : null;
+		if ([columnAxis, laneAxis].some((axis) => axis && parsePropertyId(axis).type !== 'note')) {
+			new Notice('Moving a card requires a writable note property.');
+			this.render();
+			return;
+		}
+		const columnPropertyName = columnAxis && parsePropertyId(columnAxis).name;
+		const swimlanePropertyName = laneAxis && parsePropertyId(laneAxis).name;
 		try {
-			const columnValueToSet = newColumnValue === UNCATEGORIZED_LABEL ? '' : newColumnValue;
-			const columnPropertyName =
-				this.listMode || !this.groupByPropertyId ? null : parsePropertyId(this.groupByPropertyId).name;
-
-			const swimlanePropertyId = swimlaneActive ? this._prefsSwimlanePropertyId : null;
-			const swimlaneCrossed =
-				swimlaneActive && swimlanePropertyId !== null && newLaneValue !== null && oldLaneValue !== newLaneValue;
-			const swimlanePropertyName = swimlaneCrossed ? parsePropertyId(swimlanePropertyId).name : null;
-			const swimlaneValueToSet = swimlaneCrossed && newLaneValue !== UNCATEGORIZED_LABEL ? newLaneValue : '';
-
+			const sourceOrder = getColumnPaths(evt.from);
+			let targetOrder = [...new Set(getColumnPaths(evt.to))];
+			if (!sortActive && this._hiddenCardColumns.has(newColumnValue)) {
+				const entries = [...this._entryMap.values()];
+				const columns =
+					newLaneValue !== null && this._prefsSwimlanePropertyId
+						? this.groupEntriesBySwimlaneAndColumn(entries, this._prefsSwimlanePropertyId, this.groupByPropertyId).get(
+								newLaneValue,
+							)
+						: this.groupEntriesByProperty(entries, this.groupByPropertyId);
+				const saved = this._prefs.cardOrders[newKey] ?? [];
+				const visiblePaths = (columns?.get(newColumnValue) ?? []).map((item) => item.file.path);
+				targetOrder = [...new Set([...saved, ...visiblePaths])].filter((path) => path !== entryPath);
+				targetOrder.push(entryPath);
+			}
+			const columnValueToSet = columnAxis ? this.dropPropertyValue(columnAxis, newColumnValue, entry) : '';
+			const swimlaneValueToSet = laneAxis && newLaneValue ? this.dropPropertyValue(laneAxis, newLaneValue, entry) : '';
 			await this.app.fileManager.processFrontMatter(entry.file, (frontmatter: Record<string, unknown>) => {
 				if (columnPropertyName) {
 					const currentValue = frontmatter[columnPropertyName];
@@ -1664,10 +1681,37 @@ export class KanbanView extends BasesView {
 					}
 				}
 			});
+			if (!sortActive) {
+				this._prefs.cardOrders[oldKey] = sourceOrder;
+				this._prefs.cardOrders[newKey] = targetOrder;
+				this._persistPrefs();
+			}
 		} catch (error) {
 			console.error('Error updating entry property:', error);
 			this.render();
 		}
+	}
+
+	private dropPropertyValue(axis: BasesPropertyId, label: string, source: BasesEntry): string | number | boolean {
+		if (label === UNCATEGORIZED_LABEL) return '';
+		for (const entry of this._entryMap.values()) {
+			const value = entry.getValue(axis);
+			const items =
+				value instanceof ListValue && this.settings.multiValueGrouping && axis === this.groupByPropertyId
+					? Array.from({ length: value.length() }, (_, index) => value.get(index))
+					: [value];
+			for (const item of items) {
+				if (!item || normalizePropertyValue(item) !== label) continue;
+				if (item instanceof NumberValue) return Number(item.toString());
+				if (item instanceof BooleanValue) return item.isTruthy();
+				return label;
+			}
+		}
+		// A saved, currently empty column has no destination entry to sample.
+		const previous = source.getValue(axis);
+		if (previous instanceof NumberValue && label.trim() && Number.isFinite(Number(label))) return Number(label);
+		if (previous instanceof BooleanValue && (label === 'true' || label === 'false')) return label === 'true';
+		return label;
 	}
 
 	private findCardEl(path: string): HTMLElement | null {

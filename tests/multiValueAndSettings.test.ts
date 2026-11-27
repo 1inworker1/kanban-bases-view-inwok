@@ -60,6 +60,17 @@ describe('multi-value kanban grouping', () => {
 		);
 	});
 
+	test('refreshes every displayed copy after a note changes', () => {
+		const { view, entry } = createView();
+		triggerDataUpdate(view);
+		entry.file.basename = 'Renamed';
+		entry.file.stat.mtime++;
+		triggerDataUpdate(view);
+		for (const value of ['ср', 'вт']) {
+			assert.match(getColumn(view, value).querySelector(`.${CSS_CLASSES.CARD}`)!.textContent!, /Renamed/);
+		}
+	});
+
 	test('legacy mode keeps the combined list column', () => {
 		const { view } = createView({ ...DEFAULT_SETTINGS, multiValueGrouping: false });
 		triggerDataUpdate(view);

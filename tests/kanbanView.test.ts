@@ -53,6 +53,10 @@ import {
 } from './helpers.ts';
 
 setupTestEnvironment();
+const temporaryName = '00000000-0000-4000-8000-000000000001';
+beforeEach((t) => {
+	if ('mock' in t) t.mock.method(crypto, 'randomUUID', () => temporaryName);
+});
 
 const noticeMessages = (): unknown[] => (Notice as unknown as { notices: unknown[] }).notices;
 
@@ -373,7 +377,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'cards/New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing' } },
 		]);
 	});
 
@@ -390,7 +394,7 @@ describe('Data Rendering - Column Rendering', () => {
 
 		await (view as any).createQuickAddCard('New Task', UNCATEGORIZED_LABEL, null);
 
-		assert.deepStrictEqual((view as any).createFileForViewCalls, [{ baseFileName: 'cards/New Task', frontmatter: {} }]);
+		assert.deepStrictEqual((view as any).createFileForViewCalls, [{ baseFileName: temporaryName, frontmatter: {} }]);
 	});
 
 	test('quick add sets both column and swimlane properties when used inside a lane', async () => {
@@ -412,15 +416,15 @@ describe('Data Rendering - Column Rendering', () => {
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
 			{
-				baseFileName: 'cards/New Lane Task',
+				baseFileName: temporaryName,
 				frontmatter: { status: 'Doing', priority: 'High' },
 			},
 		]);
 	});
 
-	test('quick add does not move when Bases creates directly in the configured folder', async () => {
+	test('quick add gives the staged file its final name in the configured folder', async () => {
 		const entries = createEntriesWithStatus();
-		const createdFile = createMockTFile('energy/New Task.md');
+		const createdFile = createMockTFile(`energy/${temporaryName}.md`);
 		let markdownFiles = [createMockTFile('dashboards/maintenance-board.base')];
 
 		controller = createMockQueryController(entries, TEST_PROPERTIES);
@@ -448,14 +452,14 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing' } },
 		]);
-		assert.deepStrictEqual(app.fileManager.renameFile.calls, []);
+		assert.deepStrictEqual(app.fileManager.renameFile.calls, [[createdFile, 'energy/New Task.md']]);
 	});
 
 	test('quick add moves the created file when Bases ignores the configured folder', async () => {
 		const entries = createEntriesWithStatus();
-		const createdFile = createMockTFile('dashboards/New Task.md');
+		const createdFile = createMockTFile(`dashboards/${temporaryName}.md`);
 		let markdownFiles = [createMockTFile('dashboards/maintenance-board.base')];
 
 		controller = createMockQueryController(entries, TEST_PROPERTIES);
@@ -483,14 +487,14 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task.md']);
 	});
 
-	test('quick add moves wrong-folder suffixed files to the requested target name when it is free', async () => {
+	test('quick add leaves a concurrent same-title note and unrelated sync file untouched', async () => {
 		const entries = createEntriesWithStatus();
-		const createdFile = createMockTFile('dashboards/New Task 1.md');
+		const createdFile = createMockTFile(`dashboards/${temporaryName}.md`);
 		let markdownFiles = [createMockTFile('dashboards/maintenance-board.base')];
 
 		controller = createMockQueryController(entries, TEST_PROPERTIES);
@@ -512,13 +516,18 @@ describe('Data Rendering - Column Rendering', () => {
 			const frontmatter: Record<string, unknown> = {};
 			frontmatterProcessor?.(frontmatter);
 			(view as any).createFileForViewCalls.push({ baseFileName, frontmatter });
-			markdownFiles = [...markdownFiles, createdFile];
+			markdownFiles = [
+				...markdownFiles,
+				createMockTFile('sync/New Task.md'),
+				createMockTFile('sync/Other.md'),
+				createdFile,
+			];
 		};
 
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task.md']);
 	});
@@ -526,7 +535,7 @@ describe('Data Rendering - Column Rendering', () => {
 	test('quick add picks the next target filename when the configured folder already has a collision', async () => {
 		const entries = createEntriesWithStatus();
 		const existingTarget = createMockTFile('energy/New Task.md');
-		const createdFile = createMockTFile('dashboards/New Task.md');
+		const createdFile = createMockTFile(`dashboards/${temporaryName}.md`);
 		let markdownFiles = [createMockTFile('dashboards/maintenance-board.base'), existingTarget];
 
 		controller = createMockQueryController(entries, TEST_PROPERTIES);
@@ -554,14 +563,14 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task 1.md']);
 	});
 
 	test('quick add waits for async Bases file creation before moving the card', async () => {
 		const entries = createEntriesWithStatus();
-		const createdFile = createMockTFile('dashboards/New Task.md');
+		const createdFile = createMockTFile(`dashboards/${temporaryName}.md`);
 		let markdownFiles = [createMockTFile('dashboards/maintenance-board.base')];
 		let createHandler: (() => void) | null = null;
 
@@ -598,7 +607,7 @@ describe('Data Rendering - Column Rendering', () => {
 		await (view as any).createQuickAddCard('New Task', 'Doing', null);
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'energy/New Task', frontmatter: { status: 'Doing' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing' } },
 		]);
 		assert.deepStrictEqual(app.fileManager.renameFile.calls[0], [createdFile, 'energy/New Task.md']);
 	});

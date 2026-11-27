@@ -63,13 +63,17 @@ export function getPropertyGroupValues(value: PropertyValue | PropertyValue[], m
 	return [...new Set(items.map((item) => normalizePropertyValue(item)))];
 }
 
-export function moveMultiValueFrontmatter(values: unknown[], oldValue: string, newValue: string): PropertyValue[] {
+export function moveMultiValueFrontmatter(
+	values: unknown[],
+	oldValue: string,
+	newValue: string | number | boolean,
+): PropertyValue[] {
 	const next: PropertyValue[] = [];
 	for (const item of values) {
 		if (!isPropertyValue(item)) continue;
 		const normalized = normalizePropertyValue(item);
 		const replacement = normalized === oldValue ? newValue : normalized;
-		if (!replacement || next.some((existing) => normalizePropertyValue(existing) === replacement)) continue;
+		if (replacement === '' || next.some((existing) => normalizePropertyValue(existing) === String(replacement))) continue;
 		next.push(normalized === oldValue ? newValue : item);
 	}
 	return next;

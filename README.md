@@ -1,4 +1,6 @@
-# Kanban Bases View Plugin for Obsidian
+# Kanban Bases View (Inwok)
+
+Форк [Kanban Bases View](https://github.com/xiwcx/obsidian-bases-kanban). Готовые файлы плагина доступны в [релизах Inwok](https://github.com/1inworker1/kanban-bases-view-inwok/releases).
 
 A kanban-style drag-and-drop custom view for Obsidian Bases that allows you to organize your notes into columns based on any property.
 
@@ -39,8 +41,8 @@ A kanban-style drag-and-drop custom view for Obsidian Bases that allows you to o
 
 1. Clone this repository:
    ```bash
-   git clone https://github.com/xiwcx/obsidian-bases-kanban-custom-view.git
-   cd obsidian-bases-kanban-custom-view
+   git clone https://github.com/1inworker1/kanban-bases-view-inwok.git
+   cd kanban-bases-view-inwok
    ```
 
 2. Install dependencies:

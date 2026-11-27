@@ -19,7 +19,6 @@ export interface QuickAddCallbacks {
 }
 
 const CREATED_CARD_TIMEOUT_MS = 2000;
-const CREATED_CARD_SETTLE_MS = 50;
 
 function sanitizeBaseFileName(title: string): string {
 	return title
@@ -38,25 +37,10 @@ function getWritableFrontmatterPropertyName(propertyId: BasesPropertyId | null):
 	return parsed.name || null;
 }
 
-function getCreatedMarkdownFile(app: App, previousPaths: Set<string>, baseFileName: string): TFile | null {
-	const createdFiles = app.vault.getMarkdownFiles().filter((file) => !previousPaths.has(file.path));
-	if (createdFiles.length === 0) return null;
-
-	const preferredBasename = baseFileName.split('/').pop() ?? baseFileName;
-	return createdFiles.find((file) => file.basename === preferredBasename) ?? createdFiles[0] ?? null;
-}
-
-function getParentPath(path: string): string {
-	const normalizedPath = normalizePath(path);
-	const separatorIndex = normalizedPath.lastIndexOf('/');
-	return separatorIndex === -1 ? '' : normalizedPath.slice(0, separatorIndex);
-}
-
-function isFileInFolder(file: TFile, folder: string): boolean {
-	return getParentPath(file.path) === normalizePath(folder);
-}
-
-function waitForCreatedMarkdownFile(app: App, previousPaths: Set<string>, baseFileName: string): Promise<TFile | null> {
+function waitForCreatedMarkdownFile(app: App, temporaryName: string): Promise<TFile | null> {
+	const findCreatedFile = () => app.vault.getMarkdownFiles().find((file) => file.basename === temporaryName) ?? null;
+	const existing = findCreatedFile();
+	if (existing) return Promise.resolve(existing);
 	if (typeof app.vault.on !== 'function' || typeof app.vault.offref !== 'function') {
 		return Promise.resolve(null);
 	}
@@ -79,16 +63,13 @@ function waitForCreatedMarkdownFile(app: App, previousPaths: Set<string>, baseFi
 		};
 
 		const finishIfCreated = () => {
-			const createdFile = getCreatedMarkdownFile(app, previousPaths, baseFileName);
+			const createdFile = findCreatedFile();
 			if (createdFile) finish(createdFile);
 		};
 
-		eventRef = app.vault.on('create', () => {
-			finishIfCreated();
-			window.setTimeout(finishIfCreated, CREATED_CARD_SETTLE_MS);
-		});
+		eventRef = app.vault.on('create', finishIfCreated);
 		timeoutId = window.setTimeout(() => {
-			finish(getCreatedMarkdownFile(app, previousPaths, baseFileName));
+			finish(findCreatedFile());
 		}, CREATED_CARD_TIMEOUT_MS);
 	});
 }
@@ -109,23 +90,25 @@ function getAvailablePath(app: App, folder: string, fileName: string): string {
 
 async function ensureCreatedCardInFolder(
 	app: App,
-	previousPaths: Set<string>,
-	createdFilePromise: Promise<TFile | null>,
+	temporaryName: string,
 	baseFileName: string,
 	folder: string,
 ): Promise<void> {
-	const createdFile = getCreatedMarkdownFile(app, previousPaths, baseFileName) ?? (await createdFilePromise);
+	const createdFile = await waitForCreatedMarkdownFile(app, temporaryName);
 	if (!createdFile) {
-		new Notice(`Created card, but could not move it to ${folder}.`);
+		new Notice(`Could not locate the new card ${temporaryName} to rename it to ${baseFileName} in ${folder}.`);
 		return;
 	}
-
-	if (isFileInFolder(createdFile, folder)) return;
 
 	const targetPath = getAvailablePath(app, folder, baseFileName);
 	if (targetPath === createdFile.path) return;
 
-	await app.fileManager.renameFile(createdFile, targetPath);
+	try {
+		await app.fileManager.renameFile(createdFile, targetPath);
+	} catch (error) {
+		console.error('Could not rename newly created card:', error);
+		new Notice(`Card created at ${createdFile.path}. Could not rename it to ${targetPath}.`);
+	}
 }
 
 export function closeNativeNewItemPopover(doc: Document): void {
@@ -180,10 +163,10 @@ export async function createQuickAddCard(
 		new Notice(`Quick add folder not found: ${targetFolder}`);
 		return;
 	}
-	const fileNameToCreate = targetFolder ? normalizePath(`${targetFolder}/${baseFileName}`) : baseFileName;
 	const listFrontmatter = isListColumn ? getFrontmatterFromFilters(await ctx.getViewFilters()) : {};
-	const createdFilePaths = new Set(ctx.app.vault.getMarkdownFiles().map((file) => file.path));
-	const createdFilePromise = waitForCreatedMarkdownFile(ctx.app, createdFilePaths, fileNameToCreate);
+	// Bases returns no file handle and can create in a different folder. A unique
+	// temporary name ties any subsequent rename to this particular operation.
+	const temporaryName = targetFolder ? crypto.randomUUID() : null;
 
 	const setFrontmatter = (frontmatter: Record<string, unknown>): void => {
 		if (isListColumn) Object.assign(frontmatter, listFrontmatter);
@@ -204,10 +187,10 @@ export async function createQuickAddCard(
 	};
 
 	try {
-		await cb.createFileForView(fileNameToCreate, setFrontmatter);
+		await cb.createFileForView(temporaryName ?? baseFileName, setFrontmatter);
 		closeNativeNewItemPopover(ctx.doc);
-		if (targetFolder) {
-			await ensureCreatedCardInFolder(ctx.app, createdFilePaths, createdFilePromise, baseFileName, targetFolder);
+		if (targetFolder && temporaryName) {
+			await ensureCreatedCardInFolder(ctx.app, temporaryName, baseFileName, targetFolder);
 		}
 	} catch (error) {
 		console.error('Error creating kanban card:', error);

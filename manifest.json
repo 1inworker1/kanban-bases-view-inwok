@@ -1,7 +1,7 @@
 {
 	"id": "kanban-bases-view-inwok",
 	"name": "Kanban Bases View (Inwok)",
-	"version": "0.15.0",
+	"version": "0.15.1",
 	"minAppVersion": "1.10.2",
 	"description": "Kanban view for Bases with Notion-style subgroups, colors, inline task creation and list mode.",
 	"author": "I. Welch Canavan (fork: Inwok)",

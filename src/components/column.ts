@@ -11,7 +11,7 @@ export interface ColumnRenderCtx {
 	cardCb: CardCallbacks;
 	prefs: { columnColors: Record<string, string> };
 	dragging: boolean;
-	cardFingerprints: Map<string, string>;
+	cardFingerprints: WeakMap<HTMLElement, string>;
 	// Column values that are empty across the whole board (every swimlane). These
 	// persist only because they're saved in columnOrder, so they get a remove
 	// button. Board-wide, so it can't be derived from a single column's entries.
@@ -115,7 +115,9 @@ export function createColumn(
 
 	if (!cardsHidden) {
 		entries.forEach((entry) => {
-			bodyEl.appendChild(createCard(entry, ctx.card, ctx.cardCb));
+			const card = createCard(entry, ctx.card, ctx.cardCb);
+			ctx.cardFingerprints.set(card, computeCardFingerprint(entry, ctx.card));
+			bodyEl.appendChild(card);
 		});
 	}
 
@@ -261,11 +263,11 @@ export function patchColumnCards(
 	newEntries.forEach((entry) => {
 		const fp = computeCardFingerprint(entry, ctx.card);
 		const existing = existingCards.get(entry.file.path);
-		if (existing && ctx.cardFingerprints.get(entry.file.path) === fp) {
+		if (existing && ctx.cardFingerprints.get(existing) === fp) {
 			return;
 		}
 		const newCard = createCard(entry, ctx.card, ctx.cardCb);
-		ctx.cardFingerprints.set(entry.file.path, fp);
+		ctx.cardFingerprints.set(newCard, fp);
 		if (existing) {
 			body.replaceChild(newCard, existing);
 		} else {

@@ -4,7 +4,7 @@
  * and card order surviving a reload.
  */
 import assert from 'node:assert';
-import { describe, test } from 'node:test';
+import { describe, test, beforeEach } from 'node:test';
 import type { BasesEntry, BasesPropertyId } from 'obsidian';
 import {
 	CSS_CLASSES,
@@ -27,6 +27,10 @@ import {
 } from './helpers.ts';
 
 setupTestEnvironment();
+const temporaryName = '00000000-0000-4000-8000-000000000001';
+beforeEach((t) => {
+	if ('mock' in t) t.mock.method(crypto, 'randomUUID', () => temporaryName);
+});
 
 const STATUS = 'note.status' as BasesPropertyId;
 const CATEGORY = 'note.category' as BasesPropertyId;
@@ -148,7 +152,7 @@ describe('Inline "+ Новая задача"', () => {
 		await new Promise((r) => setTimeout(r, 0));
 
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'Tasks/Письмо Мозговцу', frontmatter: { status: 'Doing', category: 'Liquidation' } },
+			{ baseFileName: temporaryName, frontmatter: { status: 'Doing', category: 'Liquidation' } },
 		]);
 	});
 
@@ -202,7 +206,7 @@ describe('List mode', () => {
 		controller.config.set('listMode', true);
 		const { view } = makeView({ controller, swimlane: false });
 		await (view as any).createNewTask('Сегодня', LIST_COLUMN_VALUE, null);
-		assert.deepStrictEqual((view as any).createFileForViewCalls, [{ baseFileName: 'Tasks/Сегодня', frontmatter: {} }]);
+		assert.deepStrictEqual((view as any).createFileForViewCalls, [{ baseFileName: temporaryName, frontmatter: {} }]);
 	});
 
 	test('new task in list mode reads matching properties from the active Base file', async () => {
@@ -229,7 +233,7 @@ describe('List mode', () => {
 			});
 		await (view as any).createNewTask('Сегодня', LIST_COLUMN_VALUE, null);
 		assert.deepStrictEqual((view as any).createFileForViewCalls, [
-			{ baseFileName: 'Tasks/Сегодня', frontmatter: { Состояние: 'Делаю сегодня' } },
+			{ baseFileName: temporaryName, frontmatter: { Состояние: 'Делаю сегодня' } },
 		]);
 	});
 
@@ -524,5 +528,56 @@ describe('Custom column colors', () => {
 			columnOrders: { 'note.status': ['a'] },
 			palette: { customColors: ['#112233', 'red/80'] },
 		});
+	});
+});
+
+describe('drag updates only writable, changed properties', () => {
+	async function drop(view: KanbanView, source: HTMLElement, destination: HTMLElement) {
+		const from = source.querySelector<HTMLElement>(`.${CSS_CLASSES.COLUMN_BODY}`)!;
+		const to = destination.querySelector<HTMLElement>(`.${CSS_CLASSES.COLUMN_BODY}`)!;
+		const item = from.querySelector<HTMLElement>(`.${CSS_CLASSES.CARD}`)!;
+		to.appendChild(item);
+		await (view as any).handleCardDrop({ from, to, item });
+	}
+
+	test('moving across lanes leaves the numeric column intact and writes the destination boolean', async () => {
+		const entries = [
+			[2, true],
+			[2, false],
+		].map(([status, category], i) =>
+			createMockBasesEntry(createMockTFile(i + '.md'), { [STATUS]: status, [CATEGORY]: category }),
+		);
+		const { view, controller } = makeView({ controller: createMockQueryController(entries, [STATUS, CATEGORY]) });
+		const fm = { status: 2, category: true };
+		controller.app.fileManager.processFrontMatter = async (_: unknown, update: (fm: object) => void) => update(fm);
+		await drop(view, cell(view, 'true', '2'), cell(view, 'false', '2'));
+		assert.deepEqual(fm, { status: 2, category: false });
+	});
+
+	test('crossing a formula axis restores the card without writing metadata or order', async () => {
+		const axis = 'formula.status';
+		const entries = ['A', 'B'].map((v) => createMockBasesEntry(createMockTFile(v + '.md'), { [axis]: v }));
+		const { view, controller } = makeView({ controller: createMockQueryController(entries, [axis]) });
+		controller.config.getAsPropertyId = (key: string) => (key === 'groupByProperty' ? axis : null);
+		triggerDataUpdate(view);
+		const before = JSON.stringify(controller.config.get('cardOrders'));
+		await drop(view, cell(view, null, 'A'), cell(view, null, 'B'));
+		assert.equal(controller.app.fileManager.processFrontMatter.calls.length, 0);
+		assert.equal(JSON.stringify(controller.config.get('cardOrders')), before);
+		assert.equal(cell(view, null, 'A').querySelectorAll(`.${CSS_CLASSES.CARD}`).length, 1);
+	});
+
+	test('dropping into a hidden column appends after saved and implicitly ordered cards', async () => {
+		const { view, controller } = makeView({ swimlane: false });
+		(view as any).toggleHiddenCards('Todo');
+		triggerDataUpdate(view);
+		(view as any)._prefs.cardOrders.Todo = ['Tasks/B.md', 'Tasks/A.md'];
+		await drop(view, cell(view, null, 'Doing'), cell(view, null, 'Todo'));
+		assert.deepEqual(controller.config.get('cardOrders')[STATUS].Todo, [
+			'Tasks/B.md',
+			'Tasks/A.md',
+			'Tasks/D.md',
+			'Tasks/C.md',
+		]);
 	});
 });
