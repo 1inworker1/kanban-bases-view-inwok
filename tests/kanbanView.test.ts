@@ -1814,6 +1814,27 @@ describe('Column Reordering - Order Persistence', () => {
 		assert.deepStrictEqual(renderedOrder, expectedOrder, 'Columns should be rendered in saved order');
 	});
 
+	test('Switching named views reloads preferences for the same grouping', () => {
+		controller = createMockQueryController(createEntriesWithStatus(), TEST_PROPERTIES);
+		controller.app = app;
+		controller.config.getAsPropertyId = () => PROPERTY_STATUS;
+		controller.config.name = 'Daily';
+		controller.config.set('columnOrders', { [PROPERTY_STATUS]: ['Done', 'Doing', 'To Do'] });
+		const view = new KanbanView(controller, scrollEl);
+		setupKanbanViewWithApp(view, app);
+		triggerDataUpdate(view);
+
+		controller.config.name = 'Weekly';
+		const weeklyOrder = ['To Do', 'Done', 'Doing'];
+		controller.config.set('columnOrders', { [PROPERTY_STATUS]: weeklyOrder });
+		triggerDataUpdate(view);
+		const columns = Array.from(view.containerEl.querySelectorAll('.obk-column'));
+		assert.deepStrictEqual(
+			columns.map((column) => column.getAttribute('data-column-value')),
+			weeklyOrder,
+		);
+	});
+
 	test('New columns appear at end of existing columns', () => {
 		const entries = createEntriesWithStatus();
 		controller = createMockQueryController(entries, TEST_PROPERTIES);

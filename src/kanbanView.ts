@@ -192,6 +192,7 @@ export class KanbanView extends BasesView {
 		collapsedLanes: new Set(),
 	};
 	/** Prefs storage key: the group-by property id, or LIST_COLUMN_VALUE in list mode. */
+	private _prefsViewName?: string;
 	private _prefsPropertyId: string | null = null;
 	private _prefsSwimlanePropertyId: BasesPropertyId | null = null;
 
@@ -429,10 +430,11 @@ export class KanbanView extends BasesView {
 			const swimlanePropertyId =
 				this.swimlaneByPropertyId && this.swimlaneByPropertyId !== columnPropertyId ? this.swimlaneByPropertyId : null;
 
-			// Reload prefs when either grouping axis changes.
+			const viewChanged = this.config?.name !== this._prefsViewName;
 			const groupChanged = prefsKey !== this._prefsPropertyId;
-			if (groupChanged || swimlanePropertyId !== this._prefsSwimlanePropertyId) {
+			if (viewChanged || groupChanged || swimlanePropertyId !== this._prefsSwimlanePropertyId) {
 				this._loadPrefs(prefsKey, swimlanePropertyId);
+				this._prefsViewName = this.config?.name;
 			}
 			if (this.listMode) this._prefs.columnOrder = [LIST_COLUMN_VALUE];
 
@@ -591,7 +593,7 @@ export class KanbanView extends BasesView {
 				orderedValues.filter((value) => (groupedEntries.get(value)?.length ?? 0) === 0),
 			);
 
-			if (!existingBoard || modeChanged || groupChanged || optionsChanged) {
+			if (!existingBoard || viewChanged || modeChanged || groupChanged || optionsChanged) {
 				this.fullRebuild(orderedValues, lanes, hasSwimlanes);
 			} else {
 				this.patchBoard(orderedValues, lanes, hasSwimlanes);
