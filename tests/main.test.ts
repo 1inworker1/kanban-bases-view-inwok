@@ -178,8 +178,9 @@ describe('View Options', () => {
 		assert.strictEqual(byKey.imageAspectRatio.default, 0.5);
 
 		assert.ok(byKey.wrapPropertyValues, 'wrapPropertyValues option should exist');
-		assert.strictEqual(byKey.wrapPropertyValues.displayName, 'Wrap property values');
+		assert.strictEqual(byKey.wrapPropertyValues.displayName, 'Показывать значения свойств целиком');
 		assert.strictEqual(byKey.wrapPropertyValues.type, 'toggle');
+		assert.strictEqual(byKey.wrapPropertyValues.default, true);
 
 		assert.ok(byKey.quickAddFolder, 'quickAddFolder option should exist');
 		assert.strictEqual(byKey.quickAddFolder.displayName, 'Add card to column folder');

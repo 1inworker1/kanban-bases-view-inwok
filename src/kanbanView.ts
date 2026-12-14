@@ -524,7 +524,7 @@ export class KanbanView extends BasesView {
 			const orderChanged = currentOrderKey !== this._lastOrderKey;
 			this._lastOrderKey = currentOrderKey;
 
-			const currentWrapValue = this.config?.get('wrapPropertyValues') === true;
+			const currentWrapValue = this.config?.get('wrapPropertyValues') !== false;
 			const wrapChanged = currentWrapValue !== this._lastWrapValue;
 			this._lastWrapValue = currentWrapValue;
 
@@ -1152,7 +1152,7 @@ export class KanbanView extends BasesView {
 			imagePropertyId: this.imagePropertyId,
 			imageFit: this._lastImageFit ?? 'cover',
 			imageAspectRatio: this._lastImageAspectRatio ?? 0.5,
-			wrapValues: this._lastWrapValue ?? false,
+			wrapValues: this._lastWrapValue ?? true,
 			showContentIcon: this.settings.showContentIcon,
 			order: this.config?.getOrder() ?? [],
 			getDisplayName: (id) => this.config?.getDisplayName(id) ?? id,
@@ -1966,9 +1966,10 @@ export class KanbanView extends BasesView {
 				step: 0.05,
 			},
 			{
-				displayName: 'Wrap property values',
+				displayName: 'Показывать значения свойств целиком',
 				type: 'toggle',
 				key: 'wrapPropertyValues',
+				default: true,
 			},
 			{
 				type: 'group',

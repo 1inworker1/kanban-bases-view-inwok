@@ -789,12 +789,6 @@ describe('Data Rendering - Card Rendering', () => {
 		controller.config.getOrder = () => [PROPERTY_PRIORITY];
 		controller.config.getDisplayName = (id: string) => id;
 
-		// Enable wrapping in mock config
-		controller.config.get = (key: string) => {
-			if (key === 'wrapPropertyValues') return true;
-			return null;
-		};
-
 		const view = new KanbanView(controller, scrollEl);
 		setupKanbanViewWithApp(view, app);
 		triggerDataUpdate(view);
@@ -804,10 +798,7 @@ describe('Data Rendering - Card Rendering', () => {
 		const propertyEl = firstCard.querySelector('.obk-card-property');
 
 		assert.ok(propertyEl, 'Property element should exist');
-		assert.ok(
-			propertyEl?.classList.contains('obk-card-property-wrap'),
-			'Property element should have wrap class when enabled',
-		);
+		assert.ok(propertyEl?.classList.contains('obk-card-property-wrap'), 'Property element should wrap by default');
 	});
 
 	test('Property wrapping class is NOT applied when disabled in config', () => {
